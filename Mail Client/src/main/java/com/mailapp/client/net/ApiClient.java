@@ -32,7 +32,7 @@ import java.util.*;
  * Hỗ trợ gắn JWT tự động, xử lý lỗi thống nhất (đọc cả 'code' và 'errorCode'),
  * đọc header 'Retry-After' khi bị rate limit (429).
  *
- * Mặc định CHỈ tin chứng chỉ SSL nạp từ file .cer (cấu hình ~/.mailclient/config.properties hoặc ./certs/mailapp.cer).
+ * Tin CA chuẩn của Java và chứng chỉ .cer bổ sung cho server tự ký.
  * Chế độ tin mọi chứng chỉ CHỈ khi chạy với cờ JVM: -Dmailclient.insecure=true.
  */
 public class ApiClient {
@@ -139,28 +139,24 @@ public class ApiClient {
             return sc;
         }
 
-        InputStream certificate = ClientConfig.getInstance().openServerCertificate(explicitCertFile);
-        if (certificate == null) {
-            throw new IllegalStateException(
-                    "KHÔNG TÌM THẤY CHỨNG CHỈ SSL (.cer) CỦA SERVER!\n" +
-                    "Mặc định Mail Client chỉ tin cậy chứng chỉ nạp từ file .cer để bảo vệ kết nối HTTPS.\n" +
-                    "Hướng dẫn lấy chứng chỉ từ Server:\n" +
-                    "  1. Xuất chứng chỉ công khai từ keystore Server:\n" +
-                    "     powershell -ExecutionPolicy Bypass -File scripts/gen-keystore.ps1\n" +
-                    "     (hoặc: keytool -exportcert -keystore server.p12 -alias mailserver -file certs/mailapp.cer)\n" +
-                    "  2. Đặt file vào ./certs/mailapp.cer hoặc cấu hình cert.path trong ~/.mailclient/config.properties\n" +
-                    "  3. (Dành riêng cho dev test nhanh) Chạy với tham số JVM: -Dmailclient.insecure=true\n"
-            );
-        }
-
-        X509Certificate cert;
-        try (InputStream is = certificate) {
-            cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(is);
-        }
-
         KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
         keyStore.load(null, null);
-        keyStore.setCertificateEntry("mailapp-server", cert);
+        TrustManagerFactory defaults = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        defaults.init((KeyStore) null);
+        int index = 0;
+        for (TrustManager manager : defaults.getTrustManagers()) {
+            if (manager instanceof X509TrustManager trusted) {
+                for (X509Certificate ca : trusted.getAcceptedIssuers()) {
+                    keyStore.setCertificateEntry("ca-" + index++, ca);
+                }
+            }
+        }
+        try (InputStream certificate = ClientConfig.getInstance().openServerCertificate(explicitCertFile)) {
+            if (certificate != null) {
+                keyStore.setCertificateEntry("mailapp-server",
+                        CertificateFactory.getInstance("X.509").generateCertificate(certificate));
+            }
+        }
 
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(keyStore);

@@ -149,4 +149,5 @@ jobs:
             "${SSH[@]}" "tar -xf - -C '$incoming'"
           "${SSH[@]}" "bash '$incoming/deploy.sh' '$VPS_WORKDIR' '$GITHUB_SHA' '$PUBLIC_HOST' '$PUBLIC_PORT' '$PUBLIC_URL'"
           "${SSH[@]}" "cat '$VPS_WORKDIR/public/mailapp.cer'" > "$ssh_dir/server.cer"
-          curl --cacert "$ssh_dir/server.cer" -fsS --connect-timeout 15 --max-time 30 "$PUBLIC_URL/actuator/health" >/dev/null
+          curl -fsS --connect-timeout 15 --max-time 30 "$PUBLIC_URL/actuator/health" >/dev/null ||
+            curl --cacert "$ssh_dir/server.cer" -fsS --connect-timeout 15 --max-time 30 "$PUBLIC_URL/actuator/health" >/dev/null

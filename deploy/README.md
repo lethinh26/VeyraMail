@@ -39,7 +39,7 @@ GitHub repository → Settings → Secrets and variables → Actions → Secrets
 
 Sao chép chuỗi SHA256:... (hoặc toàn bộ dòng kết quả ssh-keygen) vào tab Secrets hoặc Variables. Nếu có cả hai, workflow ưu tiên Secret. Workflow từ chối host key khác fingerprint; không bỏ qua SSH host verification.
 
-Variable tùy chọn VPS_PUBLIC_URL: URL HTTPS thực tế mà Client sử dụng, ví dụ https://mail.example.com:8443. Nếu bỏ trống, workflow lấy https://VPS_HOST:8443. URL phải là HTTPS origin, không kèm path. Thiết lập trước lần deploy đầu tiên; endpoint phải phục vụ trực tiếp TLS của Mail Server (hoặc TCP passthrough), không thay chứng chỉ ở reverse proxy. DNS và firewall cần trỏ tới VPS.
+Repository variable VPS_PUBLIC_URL của production: https://veyramail.lethinh.tech. URL phải là HTTPS origin, không kèm path. Hỗ trợ reverse proxy/Cloudflare dùng CA công khai và kết nối trực tiếp với chứng chỉ tự ký. Nếu bỏ trống, workflow lấy https://VPS_HOST:8443. SERVER_PORT trong .env là cổng origin trên VPS, không cần đổi sang 443 khi reverse proxy đã chuyển tiếp tới cổng origin hiện có. GOOGLE_REDIRECT_URI dùng URL public: https://veyramail.lethinh.tech/api/oauth2/callback.
 
 ## 3. Triển khai
 
@@ -83,6 +83,6 @@ Chọn số phiên bản mới cho từng bản, theo dạng v1.2.3 (major/minor
 
 Vào GitHub → Releases → v1.0.0 để tải VeyraMail-1.0.0-windows-x64.exe và file .sha256 tương ứng. Có thể tải cùng file từ artifact của Actions trong 14 ngày. EXE có shortcut Start Menu/Desktop, cài theo user và upgrade UUID cố định. Bộ cài chưa ký Authenticode; Windows có thể hiển thị cảnh báo SmartScreen.
 
-Installer chứa JAR, dependencies, Java runtime, URL mặc định và chứng chỉ công khai đã xác thực. Mặc định pin chứng chỉ server, không bật insecure. Cấu hình kết nối đã lưu từ phiên bản cũ vẫn được ưu tiên; nếu chuyển server, cập nhật server.url/cert.path trong cấu hình Client.
+Installer chứa JAR, dependencies, Java runtime, URL mặc định và chứng chỉ origin công khai. Client tin CA chuẩn của Java và chứng chỉ origin bổ sung; vẫn kiểm tra hostname, không bật insecure. Cấu hình kết nối đã lưu từ phiên bản cũ vẫn được ưu tiên; nếu chuyển server, cập nhật server.url/cert.path trong cấu hình Client. Đổi IP nhưng giữ domain hoặc gia hạn chứng chỉ CA công khai không cần build lại EXE.
 
 Nếu chưa deploy, endpoint sai, host key SSH không khớp hoặc TLS không hợp lệ, release workflow dừng thay vì phát hành bộ cài sai cấu hình. Sau khi sửa nguyên nhân, rerun workflow của tag đó.

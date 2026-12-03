@@ -136,6 +136,38 @@ class TlsSecurityTest {
     }
 
     @Test
+    void defaultTrustStoreIsTrustedAlongsideBundledCertificate() throws Exception {
+        Path trustStore = tempDir.resolve("default-trust.p12");
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        ks.load(null, null);
+        try (FileInputStream in = new FileInputStream(validCer)) {
+            ks.setCertificateEntry("test-ca", java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+        }
+        try (OutputStream out = java.nio.file.Files.newOutputStream(trustStore)) {
+            ks.store(out, TEST_KEYSTORE_SECRET.toCharArray());
+        }
+        String previousStore = System.getProperty("javax.net.ssl.trustStore");
+        String previousPassword = System.getProperty("javax.net.ssl.trustStorePassword");
+        String previousType = System.getProperty("javax.net.ssl.trustStoreType");
+        try {
+            System.setProperty("javax.net.ssl.trustStore", trustStore.toString());
+            System.setProperty("javax.net.ssl.trustStorePassword", TEST_KEYSTORE_SECRET);
+            System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+            int port = startHttpsServer(validKeystore);
+            ApiClient client = new ApiClient("https://localhost:" + port, untrustedCer);
+            assertDoesNotThrow(client::pingServer);
+        } finally {
+            for (String[] property : new String[][] {
+                    {"javax.net.ssl.trustStore", previousStore},
+                    {"javax.net.ssl.trustStorePassword", previousPassword},
+                    {"javax.net.ssl.trustStoreType", previousType}}) {
+                if (property[1] == null) System.clearProperty(property[0]);
+                else System.setProperty(property[0], property[1]);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("TLS chuẩn: Kết nối THÀNH CÔNG khi Client nạp đúng chứng chỉ .cer của Server")
     void testValidCertificateConnectionSucceeds() throws Exception {
         int port = startHttpsServer(validKeystore);

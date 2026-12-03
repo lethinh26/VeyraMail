@@ -80,13 +80,8 @@ if ! "${candidate[@]}" exec -T mail-server cat /app/certs/mailapp.cer > "$incomi
     rollback
     exit 1
 fi
-if [[ "$public_host" == *:* || "$public_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    identity=(-verify_ip "$public_host")
-else
-    identity=(-verify_hostname "$public_host")
-fi
-if ! openssl verify -CAfile "$incoming/mailapp.cer" "${identity[@]}" "$incoming/mailapp.cer"; then
-    echo "TLS certificate does not cover the configured public host or has expired." >&2
+if ! openssl verify -CAfile "$incoming/mailapp.cer" -verify_hostname localhost "$incoming/mailapp.cer"; then
+    echo "Origin TLS certificate does not cover localhost or has expired." >&2
     rollback
     exit 1
 fi
