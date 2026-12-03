@@ -22,6 +22,19 @@ df -i -- "${paths[@]}"
 echo "Docker storage totals (read-only):"
 docker system df
 
+# Show only this stack's container state and recognizable startup errors.
+# Do not dump environment variables, database contents or arbitrary application logs.
+echo "VeyraMail container state:"
+docker ps -a --filter label=com.docker.compose.project=veyramail \
+    --format '{{.Names}} {{.Image}} {{.Status}}'
+while IFS= read -r container; do
+    [[ -n "$container" ]] || continue
+    docker inspect --format '{{.Name}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} status={{.State.Status}}' "$container"
+    docker logs --tail 100 "$container" 2>&1 |
+        grep -Ei 'CPU does not support|fatal glibc|error while loading shared libraries|exec format error|no space left on device|permission denied|cannot execute|cannot open shared object|command not found' |
+        tail -n 12 || true
+done < <(docker ps -aq --filter label=com.docker.compose.project=veyramail --filter label=com.docker.compose.service=mysql)
+
 # Leave headroom for a compressed bundle, unpacked layers and initial MySQL data.
 insufficient=0
 for path in "${paths[@]}"; do
