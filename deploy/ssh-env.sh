@@ -14,7 +14,19 @@ set -Eeuo pipefail
 VPS_PORT=$((10#$VPS_PORT))
 [[ "$VPS_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || { echo "Invalid SSH user." >&2; exit 1; }
 [[ "$VPS_WORKDIR" =~ ^(/[A-Za-z0-9_.-]+)+$ && "$VPS_WORKDIR/" != *"/../"* && "$VPS_WORKDIR/" != *"/./"* ]] || { echo "VPS_WORKDIR must be an absolute dedicated directory without spaces or traversal." >&2; exit 1; }
-[[ "$VPS_SSH_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || { echo "Invalid SSH host fingerprint." >&2; exit 1; }
+# Accept a bare fingerprint or the complete output of ssh-keygen -lf.
+# Never trust a scanned key unless it matches the independently supplied digest.
+expected_fingerprint=$(python3 - <<'PY'
+import os, re
+raw = os.environ["VPS_SSH_HOST_FINGERPRINT"].strip()
+matches = re.findall(r'(?<![A-Za-z0-9+/])SHA256:([A-Za-z0-9+/]{43})=?(?![A-Za-z0-9+/=])', raw)
+if not matches and re.fullmatch(r'[A-Za-z0-9+/]{43}=?', raw):
+    matches = [raw.rstrip("=")]
+if len(matches) != 1:
+    raise SystemExit("Invalid SSH host fingerprint. Provide the SHA256 digest from the VPS ED25519 host key.")
+print("SHA256:" + matches[0])
+PY
+)
 
 ssh_dir=$(mktemp -d)
 trap 'rm -rf -- "$ssh_dir"' EXIT
@@ -25,7 +37,7 @@ ssh-keyscan -T 15 -p "$VPS_PORT" -t ed25519 "$VPS_HOST" > "$ssh_dir/scanned" 2>/
 while IFS= read -r key_line; do
     [[ "$key_line" == \#* || -z "$key_line" ]] && continue
     fingerprint=$(printf '%s\n' "$key_line" | ssh-keygen -l -E sha256 -f - | awk '{print $2}')
-    if [[ "$fingerprint" == "$VPS_SSH_HOST_FINGERPRINT" ]]; then
+    if [[ "$fingerprint" == "$expected_fingerprint" ]]; then
         printf '%s\n' "$key_line" >> "$ssh_dir/known_hosts"
     fi
 done < "$ssh_dir/scanned"

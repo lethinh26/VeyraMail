@@ -33,7 +33,7 @@ GitHub repository → Settings → Secrets and variables → Actions → Secrets
 
     sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
 
-Sao chép riêng chuỗi SHA256:... vào tab Secrets hoặc Variables. Nếu có cả hai, workflow ưu tiên Secret. Workflow từ chối host key khác fingerprint; không bỏ qua SSH host verification.
+Sao chép chuỗi SHA256:... (hoặc toàn bộ dòng kết quả ssh-keygen) vào tab Secrets hoặc Variables. Nếu có cả hai, workflow ưu tiên Secret. Workflow từ chối host key khác fingerprint; không bỏ qua SSH host verification.
 
 Variable tùy chọn VPS_PUBLIC_URL: URL HTTPS thực tế mà Client sử dụng, ví dụ https://mail.example.com:8443. Nếu bỏ trống, workflow lấy https://VPS_HOST:8443. URL phải là HTTPS origin, không kèm path. Thiết lập trước lần deploy đầu tiên; endpoint phải phục vụ trực tiếp TLS của Mail Server (hoặc TCP passthrough), không thay chứng chỉ ở reverse proxy. DNS và firewall cần trỏ tới VPS.
 

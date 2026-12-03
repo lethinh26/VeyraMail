@@ -15,6 +15,29 @@ permissions:
   contents: read
 
 jobs:
+  vps-preflight:
+    name: Verify VPS SSH access
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check pinned host and deploy prerequisites
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_WORKDIR: ${{ secrets.VPS_WORKDIR }}
+          VPS_SSH_HOST_FINGERPRINT: ${{ secrets.VPS_SSH_HOST_FINGERPRINT || vars.VPS_SSH_HOST_FINGERPRINT }}
+          VPS_PUBLIC_URL: ${{ secrets.VPS_PUBLIC_URL || vars.VPS_PUBLIC_URL }}
+        run: |
+          source deploy/ssh-env.sh
+          "${SSH[@]}" 'command -v bash >/dev/null && command -v flock >/dev/null && command -v tar >/dev/null && command -v openssl >/dev/null && docker compose version && docker info --format "{{.ServerVersion}}"'
+
   server-ci:
     name: Test and smoke-test server
     runs-on: ubuntu-24.04
@@ -79,7 +102,7 @@ jobs:
 
   deploy:
     name: Deploy tested image to VPS
-    needs: server-ci
+    needs: [server-ci, vps-preflight]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
