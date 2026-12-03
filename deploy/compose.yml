@@ -1,7 +1,9 @@
 name: veyramail
 services:
   mysql:
-    image: mysql:8.0
+    # Debian variant supports older x86-64 VPS CPUs without Oracle Linux 9's
+    # x86-64-v2 glibc baseline. Keep the exact tested MySQL patch version.
+    image: mysql:8.0.46-debian@sha256:9382e4f6f7f013231049ab854de9d0810594d028f4237b67102acc7ade8e3a99
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
     restart: unless-stopped
     environment:

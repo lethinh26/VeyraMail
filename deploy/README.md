@@ -21,6 +21,8 @@ Mở cổng SSH đã chọn và cổng HTTPS của ứng dụng (mặc định T
 
 Đảm bảo còn ít nhất 2 GiB trên filesystem chứa Docker/containerd và thư mục triển khai. Job preflight hiển thị df và docker system df để chẩn đoán, không tự prune image, container hoặc volume của dự án khác. Có thể chạy Server CI and deploy thủ công với diagnostics_only=true để chỉ kiểm tra VPS, không build hoặc deploy.
 
+Production dùng MySQL 8.0.46 Debian (amd64), cố định digest để CI và VPS chạy cùng image. Bản Oracle Linux 9 mặc định của mysql:8.0 yêu cầu CPU x86-64-v2 và không chạy được trên VPS hiện tại; không xóa volume database để xử lý lỗi tương thích CPU.
+
 GitHub repository → Settings → Secrets and variables → Actions → Secrets:
 
 | Secret | Giá trị |
