@@ -8,6 +8,7 @@ import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.plaf.FontUIResource;
 import javax.swing.plaf.basic.BasicButtonUI;
+import javax.swing.plaf.basic.BasicGraphicsUtils;
 import javax.swing.plaf.basic.BasicSplitPaneDivider;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
@@ -56,6 +57,8 @@ public final class Theme {
     public static Color textPrimary()     { return darkMode ? new Color(240, 244, 249): new Color(24, 31, 43); }
     public static Color textSecondary()   { return darkMode ? new Color(176, 186, 202): new Color(74, 86, 104); }
     public static Color textMuted()       { return darkMode ? new Color(156, 168, 186): new Color(76, 87, 102); }
+    public static Color disabledButtonBackground() { return darkMode ? new Color(52, 60, 72) : new Color(229, 234, 240); }
+    public static Color disabledButtonForeground() { return textSecondary(); }
 
     // === Màu thương hiệu & ngữ nghĩa (đạt WCAG AA >= 4.5:1 với chữ trắng và với nền soft tương ứng) ===
     public static Color primary()         { return new Color(18, 92, 194); }
@@ -219,19 +222,48 @@ public final class Theme {
                 Graphics2D g2 = (Graphics2D) g.create();
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 Color fill = !isEnabled()
-                        ? (darkMode ? new Color(56, 62, 74) : new Color(110, 120, 134))
+                        ? disabledButtonBackground()
                         : (hovered ? hoverBg : bg);
                 g2.setColor(fill);
                 g2.fill(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), RADIUS_SM * 2f, RADIUS_SM * 2f));
-                if (borderColor != null) {
-                    g2.setColor(borderColor);
+                if (!isEnabled() || borderColor != null) {
+                    g2.setColor(isEnabled() ? borderColor : border());
                     g2.draw(new RoundRectangle2D.Float(0.5f, 0.5f, getWidth() - 1f, getHeight() - 1f, RADIUS_SM * 2f, RADIUS_SM * 2f));
                 }
                 g2.dispose();
                 super.paintComponent(g);
             }
         };
-        btn.setUI(new BasicButtonUI());
+        btn.setUI(new BasicButtonUI() {
+            @Override
+            protected void paintText(Graphics g, AbstractButton button, Rectangle textRect, String text) {
+                if (button.isEnabled()) {
+                    super.paintText(g, button, textRect, text);
+                    return;
+                }
+                // BasicButtonUI draws disabled text twice (embossed). Draw it once for sharp, readable labels.
+                Graphics2D g2 = (Graphics2D) g.create();
+                applyTextHints(g2);
+                g2.setColor(disabledButtonForeground());
+                g2.setFont(button.getFont());
+                BasicGraphicsUtils.drawStringUnderlineCharAt(button, g2, text,
+                        button.getDisplayedMnemonicIndex(), textRect.x,
+                        textRect.y + g2.getFontMetrics().getAscent());
+                g2.dispose();
+            }
+
+            @Override
+            protected void paintIcon(Graphics g, JComponent c, Rectangle iconRect) {
+                if (c instanceof AbstractButton button && !button.isEnabled()) {
+                    Icon disabledIcon = AppIcons.recolorVectorIcon(button.getIcon(), disabledButtonForeground());
+                    if (disabledIcon != null) {
+                        disabledIcon.paintIcon(button, g, iconRect.x, iconRect.y);
+                        return;
+                    }
+                }
+                super.paintIcon(g, c, iconRect);
+            }
+        });
         btn.setOpaque(false);
         btn.setContentAreaFilled(false);
         btn.setBorderPainted(false);
@@ -239,6 +271,8 @@ public final class Theme {
         btn.setForeground(fg);
         btn.setFont(fontBold());
         btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.addPropertyChangeListener("enabled", e -> btn.setCursor(Cursor.getPredefinedCursor(
+                btn.isEnabled() ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR)));
         btn.setBorder(new EmptyBorder(SP_2, SP_3, SP_2, SP_3));
         btn.setIconTextGap(SP_2);
         return btn;

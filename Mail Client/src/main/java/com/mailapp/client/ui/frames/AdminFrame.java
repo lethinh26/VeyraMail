@@ -9,6 +9,7 @@ import com.mailapp.client.ui.admin.AdminChartsPanel.SentMailBarChartPanel;
 import com.mailapp.client.ui.admin.AdminViewModel;
 import com.mailapp.client.ui.theme.AppIcons;
 import com.mailapp.client.ui.theme.AvatarUtil;
+import com.mailapp.client.ui.theme.DatePicker;
 import com.mailapp.client.ui.theme.Theme;
 import com.mailapp.client.util.ClientConfig;
 import com.mailapp.client.util.ClientSafetyUtil;
@@ -101,8 +102,8 @@ public class AdminFrame extends JFrame {
     private JTextField logUserField;
     private JTextField logUserIdField;
     private JComboBox<String> logActionCombo;
-    private JTextField logFromField;
-    private JTextField logToField;
+    private DatePicker logFromField;
+    private DatePicker logToField;
     private AuditLogTableModel logTableModel;
     private JTable logTable;
     private JLabel logPageLabel;
@@ -499,13 +500,8 @@ public class AdminFrame extends JFrame {
         });
         logActionCombo.setEditable(true);
 
-        logFromField = new JTextField(10);
-        Theme.styleTextField(logFromField);
-        logFromField.setToolTipText("Từ ngày (yyyy-MM-dd)");
-
-        logToField = new JTextField(10);
-        Theme.styleTextField(logToField);
-        logToField.setToolTipText("Đến ngày (yyyy-MM-dd)");
+        logFromField = new DatePicker("Từ ngày");
+        logToField = new DatePicker("Đến ngày");
 
         JButton filterBtn = Theme.primaryButton("Lọc", AppIcons.vectorIcon(AppIcons.Glyph.SEARCH, 14, Color.WHITE));
         filterBtn.addActionListener(e -> { logPage = 0; loadLogs(); });
@@ -515,8 +511,8 @@ public class AdminFrame extends JFrame {
             logUserField.setText("");
             logUserIdField.setText("");
             logActionCombo.setSelectedItem("");
-            logFromField.setText("");
-            logToField.setText("");
+            logFromField.setDate(null);
+            logToField.setDate(null);
             logPage = 0;
             loadLogs();
         });
@@ -530,10 +526,8 @@ public class AdminFrame extends JFrame {
         filters.add(logUserIdField);
         filters.add(new JLabel("Hành động:"));
         filters.add(logActionCombo);
-        filters.add(new JLabel("Từ:"));
-        filters.add(logFromField);
-        filters.add(new JLabel("Đến:"));
-        filters.add(logToField);
+        filters.add(labeledDatePicker("Từ:", logFromField));
+        filters.add(labeledDatePicker("Đến:", logToField));
         filters.add(filterBtn);
         filters.add(clearBtn);
         filters.add(exportBtn);
@@ -573,6 +567,16 @@ public class AdminFrame extends JFrame {
         panel.add(scroll, BorderLayout.CENTER);
         panel.add(paging, BorderLayout.SOUTH);
         return panel;
+    }
+
+    private JPanel labeledDatePicker(String text, DatePicker picker) {
+        JPanel group = new JPanel(new BorderLayout(Theme.SP_1, 0));
+        group.setOpaque(false);
+        JLabel label = new JLabel(text);
+        label.setForeground(Theme.textPrimary());
+        group.add(label, BorderLayout.WEST);
+        group.add(picker, BorderLayout.CENTER);
+        return group;
     }
 
     // ==================== SWINGWORKER DATA OPERATIONS ====================
@@ -1147,19 +1151,13 @@ public class AdminFrame extends JFrame {
 
     public void loadLogs() {
         if (!currentWindow()) return;
-        Long userId;
+        LogSearchCriteria criteria;
         try {
-            userId = parseLogUserId();
+            criteria = readLogCriteria();
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Bộ lọc nhật ký", JOptionPane.WARNING_MESSAGE);
             return;
         }
-        String uname = logUserField.getText().trim();
-        Object actObj = logActionCombo.getSelectedItem();
-        String action = actObj != null ? actObj.toString().trim() : "";
-        String from = logFromField.getText().trim();
-        String to = logToField.getText().trim();
-        LogSearchCriteria criteria = new LogSearchCriteria(userId, uname, action, from, to);
         if (!criteria.equals(activeLogCriteria)) logPage = 0;
         activeLogCriteria = criteria;
         int requestedPage = logPage;
@@ -1170,7 +1168,8 @@ public class AdminFrame extends JFrame {
         new SwingWorker<AdminPageResponse<AdminAuditLogItem>, Void>() {
             @Override protected AdminPageResponse<AdminAuditLogItem> doInBackground() throws Exception {
                 requireCurrentWindow();
-                return apiClient.adminSearchLogs(userId, uname, action, from, to, requestedPage, 25);
+                return apiClient.adminSearchLogs(criteria.userId(), criteria.username(), criteria.action(),
+                        criteria.from(), criteria.to(), requestedPage, 25);
             }
             @Override protected void done() {
                 if (!currentWindow() || generation != logRequestGeneration) return;
@@ -1189,6 +1188,18 @@ public class AdminFrame extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    private LogSearchCriteria readLogCriteria() {
+        Long userId = parseLogUserId();
+        if (logFromField.getDate() != null && logToField.getDate() != null
+                && logFromField.getDate().isAfter(logToField.getDate())) {
+            throw new IllegalArgumentException("Từ ngày không được sau Đến ngày.");
+        }
+        Object action = logActionCombo.getSelectedItem();
+        return new LogSearchCriteria(userId, logUserField.getText().trim(),
+                action == null ? "" : action.toString().trim(),
+                logFromField.getFilterValue(), logToField.getFilterValue());
     }
 
     private Long parseLogUserId() {
@@ -1212,18 +1223,13 @@ public class AdminFrame extends JFrame {
 
     private void exportLogsCsv() {
         if (!currentAdminExportSession() || exportingLogs) return;
-        Long userId;
+        LogSearchCriteria criteria;
         try {
-            userId = parseLogUserId();
+            criteria = readLogCriteria();
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Bộ lọc nhật ký", JOptionPane.WARNING_MESSAGE);
             return;
         }
-        String uname = logUserField.getText().trim();
-        Object actObj = logActionCombo.getSelectedItem();
-        String action = actObj != null ? actObj.toString().trim() : "";
-        String from = logFromField.getText().trim();
-        String to = logToField.getText().trim();
         File directory;
         try {
             directory = java.nio.file.Files.createDirectories(
@@ -1247,7 +1253,8 @@ public class AdminFrame extends JFrame {
         setStatus("Đang xuất nhật ký CSV...");
         new SwingWorker<Long, Void>() {
             @Override protected Long doInBackground() throws Exception {
-                return apiClient.adminExportLogsCsvToFile(userId, uname, action, from, to, outFile,
+                return apiClient.adminExportLogsCsvToFile(criteria.userId(), criteria.username(), criteria.action(),
+                        criteria.from(), criteria.to(), outFile,
                         AdminFrame.this::currentAdminExportSession);
             }
             @Override protected void done() {

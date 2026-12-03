@@ -3,6 +3,7 @@ package com.mailapp.client;
 import com.mailapp.client.net.ApiClient;
 import com.mailapp.client.ui.frames.LoginFrame;
 import com.mailapp.client.ui.frames.RegisterFrame;
+import com.mailapp.client.ui.theme.AppIcons;
 import com.mailapp.client.ui.theme.AvatarUtil;
 import com.mailapp.client.ui.theme.Theme;
 import org.junit.jupiter.api.DisplayName;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -60,6 +62,7 @@ class UiAccessibilityAndThemeTest {
                 assertWcagAA(mode + " white on dangerBg button", Theme.dangerBg(), Color.WHITE);
                 assertWcagAA(mode + " white on dangerHover button", Theme.dangerHover(), Color.WHITE);
                 assertWcagAA(mode + " white on successBg button", Theme.successBg(), Color.WHITE);
+                assertWcagAA(mode + " disabled button", Theme.disabledButtonBackground(), Theme.disabledButtonForeground());
 
                 // Badge ngữ nghĩa (chữ ngữ nghĩa trên nền soft tương ứng)
                 assertWcagAA(mode + " success on successSoft badge", Theme.successSoft(), Theme.success());
@@ -69,6 +72,58 @@ class UiAccessibilityAndThemeTest {
         } finally {
             Theme.setDark(original);
         }
+    }
+
+    @Test
+    @DisplayName("Disabled styled buttons render readable labels and vector icons in both themes")
+    void testDisabledButtonRendering() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            boolean original = Theme.isDark();
+            try {
+                for (boolean dark : new boolean[]{false, true}) {
+                    Theme.setDark(dark);
+                    JButton text = Theme.primaryButton("Chi tiết", null);
+                    JButton icon = Theme.dangerButton("", AppIcons.vectorIcon(AppIcons.Glyph.DELETE, 14, Color.WHITE));
+                    for (JButton button : new JButton[]{text, icon}) {
+                        button.setEnabled(false);
+                        BufferedImage rendered = renderButton(button);
+                        Color background = new Color(rendered.getRGB(rendered.getWidth() / 2, 3), true);
+                        assertEquals(Theme.disabledButtonBackground(), background);
+                        double minimumContrast = button == text ? 4.5 : 3.0;
+                        boolean readableInk = false;
+                        for (int y = 5; y < rendered.getHeight() - 5; y++) {
+                            for (int x = 5; x < rendered.getWidth() - 5; x++) {
+                                Color pixel = new Color(rendered.getRGB(x, y), true);
+                                if (pixel.getAlpha() == 255 && AvatarUtil.contrastRatio(background, pixel) >= minimumContrast) {
+                                    readableInk = true;
+                                }
+                            }
+                        }
+                        assertTrue(readableInk, "Missing readable disabled text/icon: dark=" + dark + ", " + button.getText());
+                        assertEquals(Cursor.DEFAULT_CURSOR, button.getCursor().getType());
+                        button.setEnabled(true);
+                        BufferedImage enabled = renderButton(button);
+                        assertEquals(button == text ? Theme.primary() : Theme.dangerBg(),
+                                new Color(enabled.getRGB(enabled.getWidth() / 2, 3), true));
+                        assertEquals(Cursor.HAND_CURSOR, button.getCursor().getType());
+                    }
+                }
+            } finally {
+                Theme.setDark(original);
+            }
+        });
+    }
+
+    private static BufferedImage renderButton(JButton button) {
+        button.setSize(button.getPreferredSize());
+        BufferedImage image = new BufferedImage(button.getWidth(), button.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        try {
+            button.paint(g);
+        } finally {
+            g.dispose();
+        }
+        return image;
     }
 
     @Test

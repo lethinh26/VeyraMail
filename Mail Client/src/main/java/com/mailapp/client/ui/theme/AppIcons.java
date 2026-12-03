@@ -329,11 +329,20 @@ public final class AppIcons {
         COMPOSE, REFRESH, DELETE, STAR, STAR_FILLED, DOWNLOAD, SEARCH, SETTINGS,
         ATTACHMENT, INBOX, SENT, DRAFTS, TRASH, SPAM, FOLDER, REPLY, REPLY_ALL,
         FORWARD, UNREAD, SHIELD, PLUS, USER,
-        LOCK, EYE, EYE_OFF, SUN, MOON, CHECK_CIRCLE, SERVER, ARROW_RIGHT, MAIL
+        LOCK, EYE, EYE_OFF, SUN, MOON, CHECK_CIRCLE, SERVER, ARROW_RIGHT, MAIL, CALENDAR
+    }
+
+    private interface RecolorableIcon extends Icon {
+        Icon withColor(Color color);
+    }
+
+    static Icon recolorVectorIcon(Icon icon, Color color) {
+        return icon instanceof RecolorableIcon vector ? vector.withColor(color) : null;
     }
 
     public static Icon vectorIcon(Glyph glyph, int size, Color color) {
-        return new Icon() {
+        return new RecolorableIcon() {
+            @Override public Icon withColor(Color newColor) { return vectorIcon(glyph, size, newColor); }
             @Override public int getIconWidth() { return size; }
             @Override public int getIconHeight() { return size; }
             @Override
@@ -347,6 +356,12 @@ public final class AppIcons {
                 g.setStroke(new BasicStroke(1.75f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 
                 switch (glyph) {
+                    case CALENDAR -> {
+                        g.draw(new RoundRectangle2D.Double(3, 4.5, 14, 12.5, 2, 2));
+                        g.draw(new Line2D.Double(3, 8.5, 17, 8.5));
+                        g.draw(new Line2D.Double(6.5, 2.5, 6.5, 6));
+                        g.draw(new Line2D.Double(13.5, 2.5, 13.5, 6));
+                    }
                     case COMPOSE -> {
                         g.draw(new RoundRectangle2D.Double(3, 4, 12, 13, 2, 2));
                         g.draw(new Line2D.Double(10, 10, 17, 3));

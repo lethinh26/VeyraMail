@@ -12,6 +12,7 @@ import com.mailapp.client.ui.frames.MainFrame;
 import com.mailapp.client.ui.frames.LoginFrame;
 import com.mailapp.client.ui.frames.RegisterFrame;
 import com.mailapp.client.ui.frames.AdminFrame;
+import com.mailapp.client.ui.theme.DatePicker;
 import com.mailapp.client.util.SessionStore;
 import com.mailapp.client.util.FeatureAdmission;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import javax.swing.*;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -435,6 +438,7 @@ class SwingFeatureAcceptanceTest {
     @Test
     void adminPagingRestartsWhenUserOrLogCriteriaChanges() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless());
+        AtomicReference<List<String>> dateBounds = new AtomicReference<>();
         ApiClient fake = new ApiClient("http://localhost:19999") {
             @Override public AdminPageResponse<AdminUserSummary> adminListUsers(String q, String role,
                     Boolean enabled, int page, int size, String sortBy, String sortDir) {
@@ -444,6 +448,7 @@ class SwingFeatureAcceptanceTest {
             }
             @Override public AdminPageResponse<AdminAuditLogItem> adminSearchLogs(Long userId, String username,
                     String action, String from, String to, int page, int size) {
+                dateBounds.set(List.of(from, to));
                 long id = ("new".equals(username) ? 400 : 300) + page;
                 return new AdminPageResponse<>(List.of(new AdminAuditLogItem(id, 1L, "fixture",
                         "MAIL_DELETE", "fixture marker", null, null)), page, size, 51, 3);
@@ -479,6 +484,21 @@ class SwingFeatureAcceptanceTest {
                     && button(frame, "userNextBtn").isEnabled() && button(frame, "logNextBtn").isEnabled());
             assertFalse(edt(() -> button(frame, "userPrevBtn").isEnabled()));
             assertFalse(edt(() -> button(frame, "logPrevBtn").isEnabled()));
+
+            edt(() -> {
+                button(frame, "logNextBtn").doClick();
+                return null;
+            });
+            await(() -> button(frame, "logPrevBtn").isEnabled());
+            edt(() -> {
+                ((DatePicker) component(frame, "logFromField")).setDate(LocalDate.of(2026, 11, 1));
+                ((DatePicker) component(frame, "logToField")).setDate(LocalDate.of(2026, 11, 30));
+                frame.loadLogs();
+                return null;
+            });
+            await(() -> List.of("2026-11-01", "2026-11-30").equals(dateBounds.get())
+                    && Long.valueOf(400).equals(logs.getValueAt(0, 0))
+                    && !button(frame, "logPrevBtn").isEnabled());
         } finally {
             edt(() -> { frame.dispose(); return null; });
         }
