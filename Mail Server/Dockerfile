@@ -44,8 +44,8 @@ COPY entrypoint.sh /app/entrypoint.sh
 
 # Cấp quyền thực thi và sở hữu cho mailapp user
 RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh \
-    && mkdir -p /app/logs /app/data/mail-audit-receipts \
-    && chmod 700 /app/data/mail-audit-receipts \
+    && mkdir -p /app/logs /app/certs /app/data/mail-audit-receipts \
+    && chmod 700 /app/certs /app/data/mail-audit-receipts \
     && chown -R mailapp:mailapp /app
 
 # Cài đặt curl phục vụ healthcheck trong container

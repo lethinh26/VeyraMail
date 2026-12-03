@@ -1,0 +1,61 @@
+name: veyramail
+services:
+  mysql:
+    image: mysql:8.0
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Missing MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-mailapp_db}
+      MYSQL_USER: ${MYSQL_USER:-mailapp}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Missing DB_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  mail-server:
+    image: ${SERVER_IMAGE:?Missing SERVER_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8443"
+      SPRING_PROFILES_ACTIVE: prod
+      MAILAPP_DEV_SEED: "false"
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-mailapp_db}?useSSL=false&serverTimezone=Asia/Ho_Chi_Minh&characterEncoding=UTF-8&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-mailapp}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Missing DB_PASSWORD}
+      SPRING_JPA_DATABASE_PLATFORM: org.hibernate.dialect.MySQLDialect
+      DB_PASSWORD: ${DB_PASSWORD:?Missing DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Missing JWT_SECRET}
+      AES_KEY: ${AES_KEY:?Missing AES_KEY}
+      KEYSTORE_PASSWORD: ${KEYSTORE_PASSWORD:?Missing KEYSTORE_PASSWORD}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?Missing ADMIN_INITIAL_PASSWORD}
+      TLS_PUBLIC_HOST: ${TLS_PUBLIC_HOST:?Missing TLS_PUBLIC_HOST}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:?Missing GOOGLE_REDIRECT_URI}
+    ports:
+      - "${SERVER_PORT:-8443}:8443"
+    volumes:
+      - server_certs:/app/certs
+      - mail_audit_receipts:/app/data/mail-audit-receipts
+    healthcheck:
+      test: ["CMD-SHELL", "curl --cacert /app/certs/mailapp.cer -fsS https://localhost:8443/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+
+volumes:
+  mysql_data:
+  server_certs:
+  mail_audit_receipts:

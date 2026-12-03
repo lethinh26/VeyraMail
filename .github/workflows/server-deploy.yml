@@ -1,0 +1,121 @@
+name: Server CI and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Mail Server/**'
+      - 'deploy/**'
+      - '.github/workflows/server-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-ci:
+    name: Test and smoke-test server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: 'Mail Server/**/gradle-wrapper.properties'
+      - name: Test server
+        working-directory: Mail Server
+        run: bash ./gradlew test --no-daemon
+      - name: Check deployment scripts
+        run: |
+          bash -n deploy/ssh-env.sh
+          bash -n deploy/deploy.sh
+          bash -n 'Mail Server/entrypoint.sh'
+      - name: Build immutable server image
+        run: |
+          docker build --pull -t "veyramail-server:$GITHUB_SHA" 'Mail Server'
+          mkdir -p "$RUNNER_TEMP/veyramail-bundle"
+          docker save "veyramail-server:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/veyramail-bundle/server.tar.gz"
+          cp deploy/compose.yml deploy/deploy.sh "$RUNNER_TEMP/veyramail-bundle/"
+      - name: Smoke-test real MySQL and production HTTPS
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$RUNNER_TEMP/veyramail-smoke"
+          incoming="$root/.incoming-$GITHUB_SHA"
+          mkdir -p "$incoming"
+          cp "$RUNNER_TEMP/veyramail-bundle/"* "$incoming/"
+          cleanup() {
+            if [[ -f "$root/.env" ]]; then
+              SERVER_IMAGE="veyramail-server:$GITHUB_SHA" TLS_PUBLIC_HOST=127.0.0.1 \
+                docker compose -p veyramail --env-file "$root/.env" -f deploy/compose.yml down -v || true
+            fi
+          }
+          trap cleanup EXIT
+          bash "$incoming/deploy.sh" "$root" "$GITHUB_SHA" 127.0.0.1 18443 https://127.0.0.1:18443
+          curl --cacert "$root/public/mailapp.cer" -fsS https://127.0.0.1:18443/actuator/health
+          sha256sum "$root/.env" "$root/public/mailapp.cer" > "$root/persistence.sha256"
+          mkdir -p "$incoming"
+          cp "$RUNNER_TEMP/veyramail-bundle/"* "$incoming/"
+          bash "$incoming/deploy.sh" "$root" "$GITHUB_SHA" 127.0.0.1 18443 https://127.0.0.1:18443
+          sha256sum --check --status "$root/persistence.sha256"
+      - name: Preserve tested deployment bundle
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-deploy-bundle
+          path: ${{ runner.temp }}/veyramail-bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  deploy:
+    name: Deploy tested image to VPS
+    needs: server-ci
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: veyramail-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: server-deploy-bundle
+          path: ${{ runner.temp }}/veyramail-bundle
+      - name: Deploy over verified SSH
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_WORKDIR: ${{ secrets.VPS_WORKDIR }}
+          VPS_SSH_HOST_FINGERPRINT: ${{ secrets.VPS_SSH_HOST_FINGERPRINT || vars.VPS_SSH_HOST_FINGERPRINT }}
+          VPS_PUBLIC_URL: ${{ secrets.VPS_PUBLIC_URL || vars.VPS_PUBLIC_URL }}
+        run: |
+          set -Eeuo pipefail
+          # A slower, older CI run must not overwrite a newer main deployment.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Skipping obsolete main revision."
+            exit 0
+          fi
+          source deploy/ssh-env.sh
+          incoming="$VPS_WORKDIR/.incoming-$GITHUB_SHA"
+          "${SSH[@]}" "umask 077; mkdir -p -- '$VPS_WORKDIR'; mkdir -p -- '$incoming'"
+          tar -C "$RUNNER_TEMP/veyramail-bundle" -cf - server.tar.gz compose.yml deploy.sh |
+            "${SSH[@]}" "tar -xf - -C '$incoming'"
+          "${SSH[@]}" "bash '$incoming/deploy.sh' '$VPS_WORKDIR' '$GITHUB_SHA' '$PUBLIC_HOST' '$PUBLIC_PORT' '$PUBLIC_URL'"
+          "${SSH[@]}" "cat '$VPS_WORKDIR/public/mailapp.cer'" > "$ssh_dir/server.cer"
+          curl --cacert "$ssh_dir/server.cer" -fsS --connect-timeout 15 --max-time 30 "$PUBLIC_URL/actuator/health" >/dev/null

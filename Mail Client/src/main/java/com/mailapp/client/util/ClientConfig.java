@@ -7,6 +7,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 
 /**
@@ -70,7 +72,16 @@ public class ClientConfig {
         if (cliProp != null && !cliProp.isBlank()) {
             return cliProp;
         }
-        return properties.getProperty("server.url", DEFAULT_SERVER_URL);
+        String configured = properties.getProperty("server.url");
+        if (configured != null && !configured.isBlank()) return configured;
+        try (InputStream bundled = ClientConfig.class.getResourceAsStream("/release/server-url.txt")) {
+            if (bundled == null) return DEFAULT_SERVER_URL;
+            String url = new String(bundled.readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (url.isEmpty()) throw new IOException("Empty packaged server URL");
+            return url;
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read packaged server URL", e);
+        }
     }
 
     public void setServerUrl(String serverUrl) {
@@ -255,6 +266,22 @@ public class ClientConfig {
             if (cf.exists()) return cf;
         }
         return null;
+    }
+
+    /**
+     * A distributed installer pins the bundled public certificate by default.
+     * Explicit user configuration and development certificate files remain supported.
+     */
+    public InputStream openServerCertificate(File explicitFile) throws IOException {
+        if (explicitFile != null) {
+            return explicitFile.isFile() ? new FileInputStream(explicitFile) : null;
+        }
+        if (DEFAULT_CERT_PATH.equals(getCertPath())) {
+            InputStream bundled = ClientConfig.class.getResourceAsStream("/release/mailapp.cer");
+            if (bundled != null) return bundled;
+        }
+        File cert = findCertFile();
+        return cert != null && cert.isFile() ? new FileInputStream(cert) : null;
     }
 
     /**

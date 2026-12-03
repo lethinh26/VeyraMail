@@ -139,8 +139,8 @@ public class ApiClient {
             return sc;
         }
 
-        File certFile = explicitCertFile != null ? explicitCertFile : ClientConfig.getInstance().findCertFile();
-        if (certFile == null || !certFile.exists()) {
+        InputStream certificate = ClientConfig.getInstance().openServerCertificate(explicitCertFile);
+        if (certificate == null) {
             throw new IllegalStateException(
                     "KHÔNG TÌM THẤY CHỨNG CHỈ SSL (.cer) CỦA SERVER!\n" +
                     "Mặc định Mail Client chỉ tin cậy chứng chỉ nạp từ file .cer để bảo vệ kết nối HTTPS.\n" +
@@ -153,10 +153,9 @@ public class ApiClient {
             );
         }
 
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
         X509Certificate cert;
-        try (InputStream is = new FileInputStream(certFile)) {
-            cert = (X509Certificate) cf.generateCertificate(is);
+        try (InputStream is = certificate) {
+            cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(is);
         }
 
         KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());

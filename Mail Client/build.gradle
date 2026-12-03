@@ -30,6 +30,31 @@ application {
     mainClass = 'com.mailapp.client.Main'
 }
 
+// Only public connection information is allowed in a distributed client.
+// Ordinary local builds retain their existing localhost/certificate defaults.
+tasks.named('processResources') {
+    def releaseConfigDir = providers.gradleProperty('releaseConfigDir')
+    inputs.property('releaseConfigEnabled', releaseConfigDir.isPresent())
+    // A subsequent ordinary build must never retain a previous release endpoint.
+    doFirst {
+        project.delete(new File(destinationDir, 'release'))
+    }
+    if (releaseConfigDir.isPresent()) {
+        def configDir = file(releaseConfigDir.get())
+        doFirst {
+            ['server-url.txt', 'mailapp.cer'].each { name ->
+                if (!new File(configDir, name).isFile()) {
+                    throw new GradleException("Missing release configuration: " + name)
+                }
+            }
+        }
+        from(configDir) {
+            include 'server-url.txt', 'mailapp.cer'
+            into 'release'
+        }
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
     // Swing/config regression tests must never touch the actual user's app settings.

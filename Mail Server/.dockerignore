@@ -17,6 +17,14 @@ logs/
 *.cer
 *.key
 *.crt
+certs/
+**/*.p12
+**/*.jks
+**/*.cer
+**/*.key
+**/*.crt
+**/.env
+**/.env.*
 
 # Test reports & Evidence
 docs/evidence/

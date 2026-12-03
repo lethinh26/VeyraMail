@@ -1,0 +1,160 @@
+name: Release Windows client
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  configuration:
+    name: Verify release tag and deployed TLS configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag and main ancestry
+        id: version
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo "Expected tag vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          if (( BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 || BASH_REMATCH[3] > 65535 )); then
+            echo "Tag version exceeds Windows Installer limits." >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "Release tags must point to a commit on main." >&2
+            exit 1
+          }
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Download only public connection information from VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_WORKDIR: ${{ secrets.VPS_WORKDIR }}
+          VPS_SSH_HOST_FINGERPRINT: ${{ secrets.VPS_SSH_HOST_FINGERPRINT || vars.VPS_SSH_HOST_FINGERPRINT }}
+          VPS_PUBLIC_URL: ${{ secrets.VPS_PUBLIC_URL || vars.VPS_PUBLIC_URL }}
+        run: |
+          set -Eeuo pipefail
+          source deploy/ssh-env.sh
+          config="$RUNNER_TEMP/veyramail-release-config"
+          mkdir -p "$config"
+          "${SSH[@]}" "flock -s -w 60 '$VPS_WORKDIR/.deploy.lock' tar -C '$VPS_WORKDIR/public' -cf - mailapp.cer server-url.txt" |
+            tar -xf - -C "$config" mailapp.cer server-url.txt
+          deployed_url=$(cat "$config/server-url.txt")
+          [[ "$deployed_url" == "$PUBLIC_URL" ]] || {
+            echo "Deployed HTTPS endpoint differs from the configured VPS endpoint." >&2
+            exit 1
+          }
+          openssl x509 -in "$config/mailapp.cer" -noout -checkend 86400
+          curl --cacert "$config/mailapp.cer" -fsS --connect-timeout 15 --max-time 30 \
+            "$PUBLIC_URL/actuator/health" >/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-client-configuration
+          path: ${{ runner.temp }}/veyramail-release-config/
+          if-no-files-found: error
+          retention-days: 2
+
+  build-windows:
+    name: Test and package Windows x64 client
+    needs: configuration
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: x64
+          cache: gradle
+          cache-dependency-path: 'Mail Client/**/gradle-wrapper.properties'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: public-client-configuration
+          path: ${{ runner.temp }}/veyramail-release-config
+      - name: Test client
+        working-directory: Mail Client
+        run: |
+          .\gradlew.bat --no-daemon test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build EXE installer
+        working-directory: Mail Client
+        env:
+          RELEASE_VERSION: ${{ needs.configuration.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WIX -and (Test-Path (Join-Path $env:WIX 'bin/candle.exe'))) {
+            $env:PATH = "$(Join-Path $env:WIX 'bin');$env:PATH"
+          } elseif (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*" -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending | Select-Object -First 1
+            if ($wix) { $env:PATH = "$(Join-Path $wix.FullName 'bin');$env:PATH" }
+          }
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -or
+              -not (Get-Command light.exe -ErrorAction SilentlyContinue)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+            $dir = Join-Path $env:RUNNER_TEMP 'wix314-binaries'
+            Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') {
+              throw 'WiX binary checksum mismatch.'
+            }
+            Expand-Archive -Path $zip -DestinationPath $dir -Force
+            $candle = Get-ChildItem $dir -Recurse -Filter candle.exe | Select-Object -First 1
+            if (-not $candle) { throw 'WiX candle.exe missing.' }
+            $env:PATH = "$($candle.DirectoryName);$env:PATH"
+          }
+          .\scripts\package-windows.ps1 -Version $env:RELEASE_VERSION -ConfigDir "$env:RUNNER_TEMP/veyramail-release-config"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: VeyraMail-${{ needs.configuration.outputs.version }}-windows-x64
+          path: Mail Client/build/windows-release/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish installer to GitHub Releases
+    needs: [configuration, build-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: VeyraMail-${{ needs.configuration.outputs.version }}-windows-x64
+          path: release
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.configuration.outputs.version }}
+        run: |
+          set -Eeuo pipefail
+          asset="VeyraMail-$RELEASE_VERSION-windows-x64.exe"
+          (cd release && sha256sum --check "$asset.sha256")
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "release/$asset" "release/$asset.sha256" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "release/$asset" "release/$asset.sha256" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title "VeyraMail $GITHUB_REF_NAME" --generate-notes
+          fi

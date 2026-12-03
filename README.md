@@ -219,6 +219,7 @@ cd "Mail Server"
 
 ## 7. Tài liệu kỹ thuật liên quan
 
+- [CI/CD production trên VPS và phát hành bộ cài Windows qua GitHub Releases](deploy/README.md)
 - [Hợp đồng API Hộp thư & Đa phương thức Gmail (`Mail Server/docs/api-mail-contract.md`)](Mail%20Server/docs/api-mail-contract.md)
 - [Hợp đồng API Xác thực & OAuth2 cho Client (`Mail Server/docs/client-auth-contract.md`)](Mail%20Server/docs/client-auth-contract.md)
 - [Hợp đồng API Quản trị Hệ thống (`Mail Server/docs/api-admin-contract.md`)](Mail%20Server/docs/api-admin-contract.md)
