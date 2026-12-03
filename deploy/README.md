@@ -19,6 +19,8 @@ Ví dụ trên VPS, thay tên user và đường dẫn cho đúng:
 
 Mở cổng SSH đã chọn và cổng HTTPS của ứng dụng (mặc định TCP 8443) trên firewall/cloud security group. MySQL chỉ có mạng nội bộ Docker, không mở cổng 3306 ra internet.
 
+Đảm bảo còn ít nhất 2 GiB trên filesystem chứa Docker/containerd và thư mục triển khai. Job preflight hiển thị df và docker system df để chẩn đoán, không tự prune image, container hoặc volume của dự án khác. Có thể chạy Server CI and deploy thủ công với diagnostics_only=true để chỉ kiểm tra VPS, không build hoặc deploy.
+
 GitHub repository → Settings → Secrets and variables → Actions → Secrets:
 
 | Secret | Giá trị |

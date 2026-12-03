@@ -10,6 +10,11 @@ on:
       - 'deploy/**'
       - '.github/workflows/server-deploy.yml'
   workflow_dispatch:
+    inputs:
+      diagnostics_only:
+        description: 'Only verify SSH, Docker and VPS disk space'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,10 +41,11 @@ jobs:
           VPS_PUBLIC_URL: ${{ secrets.VPS_PUBLIC_URL || vars.VPS_PUBLIC_URL }}
         run: |
           source deploy/ssh-env.sh
-          "${SSH[@]}" 'command -v bash >/dev/null && command -v flock >/dev/null && command -v tar >/dev/null && command -v openssl >/dev/null && docker compose version && docker info --format "{{.ServerVersion}}"'
+          "${SSH[@]}" "bash -s -- '$VPS_WORKDIR'" < deploy/vps-preflight.sh
 
   server-ci:
     name: Test and smoke-test server
+    if: github.event_name != 'workflow_dispatch' || !inputs.diagnostics_only
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -103,7 +109,7 @@ jobs:
   deploy:
     name: Deploy tested image to VPS
     needs: [server-ci, vps-preflight]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.diagnostics_only)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
