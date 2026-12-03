@@ -1,6 +1,11 @@
 pluginManagement {
     repositories {
-        mavenCentral()
+        def mirror = System.getenv('MAVEN_CENTRAL_URL')
+        if (mirror) {
+            maven { url = uri(mirror) }
+        } else {
+            mavenCentral()
+        }
         gradlePluginPortal()
     }
 }

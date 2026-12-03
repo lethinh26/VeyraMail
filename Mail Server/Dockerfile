@@ -8,6 +8,7 @@
 # Stage 1: Build artifact
 # ------------------------------------------------------------------------------
 FROM eclipse-temurin:21-jdk-jammy AS builder
+ARG MAVEN_CENTRAL_URL
 
 WORKDIR /build
 
@@ -20,7 +21,7 @@ COPY build.gradle settings.gradle ./
 RUN sed -i 's/\r$//' gradlew && chmod +x ./gradlew
 
 # Tải dependencies trước
-RUN ./gradlew dependencies --no-daemon || true
+RUN ./gradlew dependencies --no-daemon
 
 # Copy toàn bộ mã nguồn
 COPY src ./src

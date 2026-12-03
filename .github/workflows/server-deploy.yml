@@ -19,6 +19,8 @@ jobs:
     name: Test and smoke-test server
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      MAVEN_CENTRAL_URL: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -39,7 +41,7 @@ jobs:
           bash -n 'Mail Server/entrypoint.sh'
       - name: Build immutable server image
         run: |
-          docker build --pull -t "veyramail-server:$GITHUB_SHA" 'Mail Server'
+          docker build --pull --build-arg MAVEN_CENTRAL_URL -t "veyramail-server:$GITHUB_SHA" 'Mail Server'
           mkdir -p "$RUNNER_TEMP/veyramail-bundle"
           docker save "veyramail-server:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/veyramail-bundle/server.tar.gz"
           cp deploy/compose.yml deploy/deploy.sh "$RUNNER_TEMP/veyramail-bundle/"
