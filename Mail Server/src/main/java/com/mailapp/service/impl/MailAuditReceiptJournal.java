@@ -67,18 +67,23 @@ public final class MailAuditReceiptJournal implements AutoCloseable {
         }
         FileChannel channel = null;
         try {
-            root = Path.of(location).toAbsolutePath().normalize();
-            if (root.getFileSystem().supportedFileAttributeViews().contains("posix")) {
-                Files.createDirectories(root, PosixFilePermissions.asFileAttribute(
+            Path requested = Path.of(location).toAbsolutePath().normalize();
+            boolean posix = requested.getFileSystem().supportedFileAttributeViews().contains("posix");
+            if (posix) {
+                Files.createDirectories(requested, PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rwx------")));
-                if (!Files.getPosixFilePermissions(root, LinkOption.NOFOLLOW_LINKS)
+                if (!Files.getPosixFilePermissions(requested, LinkOption.NOFOLLOW_LINKS)
                         .equals(PosixFilePermissions.fromString("rwx------")))
                     throw new IOException("Audit directory must be private");
             } else {
-                Files.createDirectories(root);
+                Files.createDirectories(requested);
             }
-            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.toRealPath().equals(root))
+            if (!Files.isDirectory(requested, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(requested))
                 throw new IOException("Audit directory is not an owned real path");
+            Path real = requested.toRealPath();
+            if (posix ? !real.equals(requested) : !Files.isSameFile(requested, real))
+                throw new IOException("Audit directory is not an owned real path");
+            root = real;
             channel = FileChannel.open(root.resolve(".owner.lock"), StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             FileLock lock = channel.tryLock();
