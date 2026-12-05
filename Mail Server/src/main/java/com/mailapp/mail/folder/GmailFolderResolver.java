@@ -51,13 +51,37 @@ public class GmailFolderResolver {
     private static final Map<SpecialFolder, List<String>> FALLBACK_NAMES = new EnumMap<>(SpecialFolder.class);
 
     static {
-        FALLBACK_NAMES.put(SpecialFolder.INBOX, List.of("INBOX", "Inbox", "Hộp thư đến"));
-        FALLBACK_NAMES.put(SpecialFolder.SENT, List.of("[Gmail]/Sent Mail", "[Gmail]/Thư đã gửi", "Sent", "Sent Mail", "Sent Messages"));
-        FALLBACK_NAMES.put(SpecialFolder.DRAFTS, List.of("[Gmail]/Drafts", "[Gmail]/Thư nháp", "Drafts"));
-        FALLBACK_NAMES.put(SpecialFolder.TRASH, List.of("[Gmail]/Trash", "[Gmail]/Thùng rác", "[Gmail]/Bin", "Trash", "Deleted Messages"));
-        FALLBACK_NAMES.put(SpecialFolder.SPAM, List.of("[Gmail]/Spam", "[Gmail]/Thư rác", "Spam", "Junk"));
-        FALLBACK_NAMES.put(SpecialFolder.STARRED, List.of("[Gmail]/Starred", "[Gmail]/Có gắn dấu sao", "Starred"));
-        FALLBACK_NAMES.put(SpecialFolder.ALL_MAIL, List.of("[Gmail]/All Mail", "[Gmail]/Tất cả thư", "All Mail", "Archive"));
+        FALLBACK_NAMES.put(SpecialFolder.INBOX, List.of("INBOX", "Inbox", "Hộp thư đến", "Posteingang", "Boîte de réception"));
+        FALLBACK_NAMES.put(SpecialFolder.SENT, List.of(
+                "[Gmail]/Sent Mail", "[Gmail]/Thư đã gửi", "[Google Mail]/Sent Mail",
+                "[Gmail]/Messages envoyés", "[Gmail]/Gesendet", "[Google Mail]/Gesendet",
+                "[Gmail]/Enviados", "[Gmail]/送信済みメール", "[Gmail]/已发邮件", "[Gmail]/보낸편지함",
+                "Sent", "Sent Mail", "Sent Messages"));
+        FALLBACK_NAMES.put(SpecialFolder.DRAFTS, List.of(
+                "[Gmail]/Drafts", "[Gmail]/Thư nháp", "[Google Mail]/Drafts",
+                "[Gmail]/Brouillons", "[Gmail]/Entwürfe", "[Google Mail]/Entwürfe",
+                "[Gmail]/Borradores", "[Gmail]/下書き", "[Gmail]/草稿", "[Gmail]/임시보관함",
+                "Drafts"));
+        FALLBACK_NAMES.put(SpecialFolder.TRASH, List.of(
+                "[Gmail]/Trash", "[Gmail]/Thùng rác", "[Gmail]/Bin",
+                "[Google Mail]/Trash", "[Google Mail]/Bin",
+                "[Gmail]/Corbeille", "[Gmail]/Papierkorb", "[Google Mail]/Papierkorb",
+                "[Gmail]/Papelera", "[Gmail]/Lixeira", "[Gmail]/ゴミ箱", "[Google Mail]/ゴミ箱",
+                "[Gmail]/已删除邮件", "[Gmail]/휴지통",
+                "Trash", "Deleted Messages"));
+        FALLBACK_NAMES.put(SpecialFolder.SPAM, List.of(
+                "[Gmail]/Spam", "[Gmail]/Thư rác", "[Google Mail]/Spam",
+                "[Gmail]/迷惑メール", "[Gmail]/垃圾邮件", "[Gmail]/스팸함",
+                "Spam", "Junk"));
+        FALLBACK_NAMES.put(SpecialFolder.STARRED, List.of(
+                "[Gmail]/Starred", "[Gmail]/Có gắn dấu sao", "[Google Mail]/Starred",
+                "[Gmail]/Suivis", "[Gmail]/Markiert", "[Gmail]/Destacados", "[Gmail]/スター付き",
+                "Starred"));
+        FALLBACK_NAMES.put(SpecialFolder.ALL_MAIL, List.of(
+                "[Gmail]/All Mail", "[Gmail]/Tất cả thư", "[Google Mail]/All Mail",
+                "[Gmail]/Tous les messages", "[Gmail]/Alle Nachrichten", "[Google Mail]/Alle Nachrichten",
+                "[Gmail]/Todos", "[Gmail]/すべてのメール", "[Gmail]/所有邮件", "[Gmail]/전체보관함",
+                "All Mail", "Archive"));
     }
 
     /**
@@ -109,8 +133,20 @@ public class GmailFolderResolver {
             }
         }
 
-        // 3. Fallback: Thử tìm theo danh sách tên phổ biến (đa ngôn ngữ)
+        // 3. Fallback: Ưu tiên tìm khớp ngay trong allFolders đã prefetch (0 round-trip mạng),
+        // rồi mới gọi store.getFolder(candidate).exists() nếu cần.
         List<String> candidates = FALLBACK_NAMES.getOrDefault(target, Collections.emptyList());
+        if (allFolders != null) {
+            for (String candidate : candidates) {
+                for (Folder folder : allFolders) {
+                    if (folder != null && folder.getFullName() != null
+                            && folder.getFullName().equalsIgnoreCase(candidate)) {
+                        log.debug("Phân giải thư mục {} theo fallback prefetched thành công: {}", target, candidate);
+                        return folder;
+                    }
+                }
+            }
+        }
         for (String candidate : candidates) {
             Folder folder = store.getFolder(candidate);
             if (folder != null && folder.exists()) {

@@ -1,6 +1,6 @@
-# Ma trận kiểm thử thực tế — 26/11/2026
+# Ma trận kiểm thử thực tế — 05/12/2026 (cập nhật kiểm toán M02 / M06 / M07)
 
-Số liệu hợp nhất: Lũy kế Backend 280/285, Client 130/130, tổng 410 PASS / 415 JUnit, 5 live SKIP, 0 FAIL/ERROR trong evidence hợp nhất. G6 chạy mới Client 34/34 targeted (2 test mới); E2E 16/16 kế thừa G5, Backend/JAR không đổi, BE 34/34 và Newman 140 request/653 assertion kế thừa G4. Không Gmail thật, native manual, HTTP manual, E2E, Newman hoặc full suite mới. Delta G6: +2 FE tests, +0 BE; không cộng suite rerun thành test mới.
+Số liệu hợp nhất mới nhất (chạy thực tế ngày 05/12/2026 với `./gradlew clean test --rerun-tasks` trên cả hai project, `Mail Client` bật `MAILAPP_E2E=1` với Server JAR mới build): **Backend 307/312 PASS** (5 live Gmail SKIP, 0 FAIL/ERROR), **Client 131/133 PASS** (16/16 `ClientLiveServerE2ETest` PASS, 2 `MySqlConcurrentAcceptanceTest` SKIP do chưa bật MySQL native opt-in), **tổng 438 PASS / 445 JUnit, 7 SKIP, 0 FAIL/ERROR**. Delta kiểm toán M02/M06/M07: +3 suite hồi quy BE (`M02AuthAuditRegressionTest` 10, `M06OAuth2AuditRegressionTest` 7, `M07MailFactoryAuditRegressionTest` 10 = +27 tests mới) và sửa portability Windows 8.3 path cho `MailAuditReceiptJournal` (4/4 test trước đó fail trên Windows nay PASS 13/13).
 
 ## Lệnh đã chạy
 
@@ -14,9 +14,9 @@ Số liệu hợp nhất: Lũy kế Backend 280/285, Client 130/130, tổng 410 
 
 | Module | Suites | Tests | PASS | SKIP | FAIL | ERROR |
 |---|---:|---:|---:|---:|---:|---:|
-| Mail Server | 45 | 285 | 280 | 5 | 0 | 0 |
-| Mail Client | 20 | 130 | 130 | 0 | 0 | 0 |
-| Tổng | 65 | 415 | 410 | 5 | 0 | 0 |
+| Mail Server | 48 | 312 | 307 | 5 | 0 | 0 |
+| Mail Client (`MAILAPP_E2E=1`) | 21 | 133 | 131 | 2 | 0 | 0 |
+| Tổng | 69 | 445 | 438 | 7 | 0 | 0 |
 
 Newman G4 kế thừa (6.2.1): 140 request, 653 assertion, 0 lỗi/skip; OAuth loopback 4 exchange + 4 UserInfo + 4 Gmail profile + 2 revoke. Đây là assertion HTTP độc lập, không cộng vào JUnit. Chỉ dùng sanitized postman-summary.json và oauth-summary.json.
 
@@ -71,6 +71,9 @@ Task tham chiếu suite không đồng nghĩa mọi tiêu chí của task đư�
 | Mail Server | EmailNormalizerTest | 3 | 3 | 0 | 0 / 0 | AM-4396 |
 | Mail Server | RealGmailMimeFixturesTest | 1 | 0 | 1 | 0 / 0 | AM-4322, AM-4324, AM-4361, AM-4396, AM-4397 |
 | Mail Server | MailboxRevisionChainIntegrationTest | 2 | 2 | 0 | 0 / 0 | AM-4317, AM-4320, AM-4323, AM-4358, AM-4359, AM-4360, AM-4361, AM-4396 |
+| Mail Server | M02AuthAuditRegressionTest | 10 | 10 | 0 | 0 / 0 | AM-4309, AM-4310, AM-4311, AM-4312, AM-4331, AM-4341 |
+| Mail Server | M06OAuth2AuditRegressionTest | 7 | 7 | 0 | 0 / 0 | AM-4316, AM-4317, AM-4318, AM-4342 |
+| Mail Server | M07MailFactoryAuditRegressionTest | 10 | 10 | 0 | 0 / 0 | AM-4358, AM-4359, AM-4360, AM-4320, AM-4323 |
 | Mail Client | AcceptanceRegressionTest | 12 | 12 | 0 | 0 / 0 | AM-4347, AM-4348, AM-4349, AM-4351, AM-4355, AM-4364, AM-4366, AM-4367, AM-4368, AM-4369, AM-4399, AM-4400 |
 | Mail Client | AdminModuleClientTest | 5 | 5 | 0 | 0 / 0 | AM-4371, AM-4372, AM-4373, AM-4374, AM-4375, AM-4376 |
 | Mail Client | ApiClientTest | 5 | 5 | 0 | 0 / 0 | AM-4347, AM-4350 |

@@ -1,0 +1,45 @@
+sequenceDiagram
+    autonumber
+    participant U as User / Admin
+    participant GC as GmailAccountController (EP-G3)
+    participant ADC as AdminController (EP-AD8)
+    participant ADS as AdminServiceImpl
+    participant OS as OAuth2ServiceImpl
+    participant MCF as DefaultMailConnectionFactory
+    participant G as Google /revoke
+    participant DB as MySQL
+
+    rect rgb(235, 245, 255)
+        Note over U,DB: Luồng 1 — User xóa liên kết Gmail OAuth2 (DELETE /api/gmail-accounts/{id})
+        U->>GC: DELETE /api/gmail-accounts/{id} (Bearer JWT)
+        GC->>DB: findByIdAndUserId(id, currentUser.id) (chống IDOR -> 404 nếu sai chủ)
+        alt Hộp thư có OAuth2 (hasOAuth=true hoặc authType=OAUTH2)
+            GC->>OS: revokeToken(account) [best-effort]
+            OS->>OS: Xóa RAM tokenCache & avatarCache (striped ReentrantLock, không rò RAM)
+            OS->>G: POST https://oauth2.googleapis.com/revoke (token=decryptedRefresh)
+            alt Google trả 400 (đã thu hồi) / timeout / lỗi giải mã
+                GC->>DB: Audit REVOKE_TOKEN_FAILED (vẫn tiếp tục xóa local)
+            end
+        end
+        GC->>DB: delete(account) + Audit UNLINK_GMAIL (không xóa mail trên Gmail)
+        GC->>MCF: evictAccountConnections(accountId) (đóng IMAP idle pool & xóa semaphore)
+        GC-->>U: 204 No Content
+    end
+
+    rect rgb(255, 243, 235)
+        Note over U,DB: Luồng 2 — Admin xóa User có Gmail OAuth2 (DELETE /api/admin/users/{id})
+        U->>ADC: DELETE /api/admin/users/{id} (Bearer ADMIN JWT)
+        ADC->>ADS: deleteUser(adminActor, targetId, clientIp)
+        ADS->>ADS: Chặn tự xóa chính mình (400 SELF_ACTION_FORBIDDEN)
+        ADS->>DB: lockActiveAdminIds() FOR UPDATE + kiểm tra không xóa ADMIN cuối (400 LAST_ADMIN)
+        ADS->>DB: findByUserId(targetId) -> danh sách GmailAccount
+        loop Từng GmailAccount có OAuth2
+            ADS->>OS: revokeToken(acc) [best-effort, lỗi ghi audit REVOKE_TOKEN_FAILED]
+        end
+        ADS->>DB: deleteAll(gmailAccounts) + flush
+        ADS->>DB: auditLogRepository.detachUser(targetId) (SET user_id=NULL)
+        ADS->>DB: systemSettingRepository.detachUpdatedBy(targetId) (SET updated_by=NULL)
+        ADS->>DB: userRepository.delete(target) + Audit ADMIN_DELETE_USER
+        ADS-->>U: 204 No Content (JWT cũ của user bị xóa lập tức trả 401)
+    end
+

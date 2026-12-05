@@ -1,0 +1,42 @@
+sequenceDiagram
+    autonumber
+    participant U as Người dùng & Trình duyệt
+    participant C as Swing Client
+    participant OC as OAuth2Controller (EP-O1/O2)
+    participant OS as OAuth2ServiceImpl
+    participant SS as OAuth2StateStore (Caffeine RAM 5m)
+    participant G as Google OAuth2 & Gmail Profile API
+    participant LS as GmailAccountLinkService + MySQL
+    participant AES as AesCipher (AES-256-GCM)
+
+    C->>OC: GET /api/oauth2/authorize-url (Bearer JWT)
+    OC->>OS: getAuthorizeUrl(userId, accountId, intent)
+    OS->>OS: Kiểm tra ALLOW_OAUTH2_LINK (403), MAX_GMAIL_PER_USER (409), validateConfig (503)
+    OS->>OS: PkceUtil: code_verifier (32B) & code_challenge = BASE64URL(SHA256)
+    OS->>SS: generateLinkState(userId, code_verifier) -> state(24B), pollToken(32B)
+    OS-->>C: 200 OK (no-store) {authorizeUrl, pollToken}
+
+    C->>U: Mở trình duyệt tới accounts.google.com/o/oauth2/v2/auth (PKCE S256, offline, consent)
+    loop Polling kết quả (mỗi 2s)
+        C->>OC: GET /api/oauth2/link/poll?pollToken=... (Bearer JWT)
+        OC-->>C: 202 ACCEPTED {status: "PENDING"}
+    end
+
+    U->>G: Đăng nhập Google & đồng ý cấp quyền https://mail.google.com/
+    G->>OC: GET /api/oauth2/callback?code=...&state=... (Public, không JWT)
+    OC->>OS: handleCallback(code, state, error, error_description)
+    OS->>SS: validateAndConsumeState(state) (atomic one-time remove)
+    OS->>G: POST /token (code + code_verifier + client_id + client_secret + redirect_uri)
+    G-->>OS: {access_token, refresh_token, expires_in, scope}
+    OS->>OS: Kiểm tra scope https://mail.google.com/ (thiếu -> audit LINK_GMAIL_DENIED_SCOPE)
+    OS->>G: GET /userinfo -> kiểm tra email_verified=true
+    OS->>G: GET /gmail/v1/users/me/profile -> khớp EmailNormalizer.normalizeKey(email)
+    OS->>AES: encrypt(refresh_token) [IV 12B ngẫu nhiên mới mỗi lần]
+    OS->>LS: upsertOAuth2(user, email_key, encryptedRefresh, expiresAt) [khóa User + UNIQUE(user_id, email_key)]
+    OS->>OS: Lưu access_token vào Caffeine RAM cache (KHÔNG lưu vào DB)
+    OS->>SS: completeLinkSuccess(pollToken, accountId, outcome)
+    OS-->>U: 200 text/html (OWASP HTML-escaped + CSP default-src 'none')
+
+    C->>OC: GET /api/oauth2/link/poll?pollToken=...
+    OC-->>C: 200 OK {status: "SUCCESS", accountId, outcome: CREATED|METHOD_ADDED|METHOD_UPDATED}
+

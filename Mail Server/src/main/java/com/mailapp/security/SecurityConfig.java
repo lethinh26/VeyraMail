@@ -31,14 +31,17 @@ import java.util.Map;
 @EnableMethodSecurity
 public class SecurityConfig {
 
+    private final AuthPayloadLimitFilter authPayloadLimitFilter;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final MustChangePasswordFilter mustChangePasswordFilter;
     private final ObjectMapper objectMapper;
 
     public SecurityConfig(
+            AuthPayloadLimitFilter authPayloadLimitFilter,
             JwtAuthenticationFilter jwtAuthenticationFilter,
             MustChangePasswordFilter mustChangePasswordFilter,
             ObjectMapper objectMapper) {
+        this.authPayloadLimitFilter = authPayloadLimitFilter;
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.mustChangePasswordFilter = mustChangePasswordFilter;
         this.objectMapper = objectMapper;
@@ -113,6 +116,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**", "/api/dev/**").hasRole("ADMIN")
                 .anyRequest().authenticated()
             )
+            .addFilterBefore(authPayloadLimitFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterAfter(mustChangePasswordFilter, JwtAuthenticationFilter.class);
 

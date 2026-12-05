@@ -101,6 +101,13 @@ public final class FolderCountReader {
                 Map<T, FolderCounts> batchResult;
                 try {
                     batchResult = futures.get(i).get();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    for (int j = i; j < futures.size(); j++) {
+                        futures.get(j).cancel(true);
+                    }
+                    log.debug("Đọc số thư theo lô bị gián đoạn (InterruptedException).");
+                    break;
                 } catch (Exception e) {
                     log.debug("Đọc số thư theo lô thất bại, dùng 0: {}", e.getClass().getSimpleName());
                     batchResult = Map.of();

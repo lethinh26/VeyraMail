@@ -82,19 +82,74 @@ public class LoginRateLimiter {
         int configuredLimit = systemSettingService != null
                 ? systemSettingService.getLoginMaxFailedAttempts() : maxAttempts;
         int effectiveLimit = configuredLimit > 0 ? configuredLimit : maxAttempts;
-        if (entry != null && entry.count().get() >= effectiveLimit) {
+        if (entry != null) {
             long elapsedSeconds = Duration.between(entry.firstAttemptTime(), Instant.now()).toSeconds();
             long windowSeconds = windowMinutes * 60L;
-            long retryAfterSeconds = Math.max(1, windowSeconds - elapsedSeconds);
+            if (elapsedSeconds >= windowSeconds) {
+                cache.invalidate(key);
+                return;
+            }
+            if (entry.count().get() >= effectiveLimit) {
+                long retryAfterSeconds = Math.max(1, windowSeconds - elapsedSeconds);
 
-            log.warn("Chặn đăng nhập do brute-force key=[{}], số lần sai={}, thời gian chờ={}s",
-                    key, entry.count().get(), retryAfterSeconds);
+                log.warn("Chặn yêu cầu xác thực do vượt giới hạn tần suất (số lần={}, thời gian chờ={}s)",
+                        entry.count().get(), retryAfterSeconds);
 
-            throw new RateLimitException(
-                    "Bạn đã nhập sai mật khẩu quá " + effectiveLimit + " lần. Vui lòng thử lại sau " + retryAfterSeconds + " giây.",
-                    retryAfterSeconds
-            );
+                throw new RateLimitException(
+                        "Bạn đã nhập sai mật khẩu quá " + effectiveLimit + " lần. Vui lòng thử lại sau " + retryAfterSeconds + " giây.",
+                        retryAfterSeconds
+                );
+            }
         }
+    }
+
+    /**
+     * Kiểm tra giới hạn số lượng hành động thành công theo khóa cố định (vd: đăng ký tài khoản theo IP)
+     * mà không bị recordSuccess() xóa mất.
+     */
+    public void checkFixedLimit(String scope, String clientIp, int limit, String customMessage) {
+        if (!enabled || limit <= 0) {
+            return;
+        }
+        String key = buildKey(scope, clientIp);
+        AttemptEntry entry = cache.getIfPresent(key);
+        if (entry == null) {
+            return;
+        }
+        long elapsedSeconds = Duration.between(entry.firstAttemptTime(), Instant.now()).toSeconds();
+        long windowSeconds = windowMinutes * 60L;
+        if (elapsedSeconds >= windowSeconds) {
+            cache.invalidate(key);
+            return;
+        }
+        if (entry.count().get() >= limit) {
+            long retryAfterSeconds = Math.max(1, windowSeconds - elapsedSeconds);
+            log.warn("Chặn hành động {} do vượt giới hạn tần suất theo IP (số lần={}, chờ={}s)",
+                    scope, entry.count().get(), retryAfterSeconds);
+            String msg = (customMessage != null && !customMessage.isBlank())
+                    ? customMessage + " Vui lòng thử lại sau " + retryAfterSeconds + " giây."
+                    : "Bạn đã thực hiện quá nhiều yêu cầu. Vui lòng thử lại sau " + retryAfterSeconds + " giây.";
+            throw new RateLimitException(msg, retryAfterSeconds);
+        }
+    }
+
+    /**
+     * Ghi nhận một lần thực hiện hành động theo cửa sổ cố định (không reset firstAttemptTime nếu còn hạn).
+     */
+    public void recordFixedAttempt(String scope, String clientIp) {
+        if (!enabled) {
+            return;
+        }
+        String key = buildKey(scope, clientIp);
+        Instant now = Instant.now();
+        long windowSeconds = windowMinutes * 60L;
+        cache.asMap().compute(key, (k, existing) -> {
+            if (existing == null || Duration.between(existing.firstAttemptTime(), now).toSeconds() >= windowSeconds) {
+                return new AttemptEntry(new AtomicInteger(1), now);
+            }
+            existing.count().incrementAndGet();
+            return existing;
+        });
     }
 
     /**
@@ -106,9 +161,11 @@ public class LoginRateLimiter {
         }
 
         String key = buildKey(username, clientIp);
+        Instant now = Instant.now();
+        long windowSeconds = windowMinutes * 60L;
         cache.asMap().compute(key, (k, existing) -> {
-            if (existing == null) {
-                return new AttemptEntry(new AtomicInteger(1), Instant.now());
+            if (existing == null || Duration.between(existing.firstAttemptTime(), now).toSeconds() >= windowSeconds) {
+                return new AttemptEntry(new AtomicInteger(1), now);
             } else {
                 existing.count().incrementAndGet();
                 return existing;

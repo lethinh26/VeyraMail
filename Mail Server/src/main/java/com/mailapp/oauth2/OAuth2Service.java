@@ -64,6 +64,12 @@ public interface OAuth2Service {
     String getFreshAccessToken(GmailAccount account);
 
     /**
+     * Xóa Access Token đang lưu trong RAM cache cho đúng grant của tài khoản
+     * (dùng khi token hết hạn giữa chừng lúc kết nối IMAP/SMTP để ép làm mới 1 lần).
+     */
+    default void invalidateCachedToken(GmailAccount account) {}
+
+    /**
      * Thu hồi quyền (revoke token) với máy chủ Google khi người dùng xóa liên kết.
      *
      * @param account tài khoản Gmail cần thu hồi

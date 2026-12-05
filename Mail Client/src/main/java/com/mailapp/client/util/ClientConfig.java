@@ -248,6 +248,8 @@ public class ClientConfig {
         if (DEFAULT_CERT_PATH.equals(configured)) {
             File clientLocal = new File("Mail Client/certs/mailapp.cer");
             if (clientLocal.exists()) return clientLocal;
+            File nestedClientLocal = new File("MailManager/Mail Client/certs/mailapp.cer");
+            if (nestedClientLocal.exists()) return nestedClientLocal;
         }
 
         File f = new File(configured);
@@ -259,6 +261,8 @@ public class ClientConfig {
                 "./certs/mailapp.cer",
                 "Mail Client/certs/mailapp.cer",
                 "Mail Server/certs/mailapp.cer",
+                "MailManager/Mail Client/certs/mailapp.cer",
+                "MailManager/Mail Server/certs/mailapp.cer",
                 "../Mail Server/certs/mailapp.cer",
                 "../certs/mailapp.cer",
                 "../../certs/mailapp.cer",

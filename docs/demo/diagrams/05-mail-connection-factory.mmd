@@ -1,0 +1,44 @@
+sequenceDiagram
+    autonumber
+    participant MS as MailServiceImpl
+    participant MCF as DefaultMailConnectionFactory
+    participant ATP as DefaultAccessTokenProvider / OAuth2ServiceImpl
+    participant AES as AesCipher
+    participant G as Gmail IMAPS:993 / SMTP:587 (TLS 1.2/1.3)
+    participant DB as MySQL (gmail_accounts / audit_logs)
+
+    MS->>MCF: openImap(account) hoặc openSmtp(account)
+    MCF->>MCF: acquireCorrelationId() (MDC — luôn dọn trong finally)
+    MCF->>DB: GmailAccountSnapshot.requireCurrent(account) [V9 optimistic lock]
+
+    alt preferredMethod == APP_PASSWORD
+        MCF->>AES: decrypt(appPasswordEncrypted) [lỗi AES -> 422 ReauthRequiredException]
+        MCF->>MCF: acquireImapPermit(mailboxId, max=10) [Semaphore < giới hạn 15 của Gmail]
+        MCF->>G: Session.getInstance (checkserveridentity=true, timeout 10s/15s/30s) -> connect()
+        MCF-->>MS: ImapConnection / SmtpConnection (AutoCloseable, close() không ném lỗi & trả permit)
+    else preferredMethod == OAUTH2
+        MCF->>ATP: getValidAccessToken(account) [ReentrantLock[256] + RAM cache buffer 60s]
+        alt Access token hợp lệ
+            ATP-->>MCF: accessToken
+            MCF->>G: SASL XOAUTH2 (auth.login/plain disabled) -> connect()
+            alt Token hết hạn giữa chừng lúc connect()
+                MCF->>ATP: invalidateToken(account) + refresh đúng 1 lần
+                MCF->>G: Thử kết nối lại với token mới
+            end
+            alt Lỗi tạm thời [UNAVAILABLE]
+                MCF-->>MS: MailNetworkException (502/503, KHÔNG đánh NEEDS_REAUTH)
+            end
+        end
+        alt invalid_grant / AES decrypt lỗi / OAuth2 đã NEEDS_REAUTH
+            MCF->>DB: Đặt status=NEEDS_REAUTH (không retry lỗi auth)
+            alt Hộp thư có App Password dự phòng (hasAppPassword=true)
+                MCF->>AES: decrypt(appPasswordEncrypted)
+                MCF->>G: Kết nối dự phòng App Password (đúng 1 lần, 0 auth retry)
+                MCF->>DB: Đặt fallbackActive=true (GIỮ NGUYÊN NEEDS_REAUTH) + Audit FALLBACK_TO_APP_PASSWORD
+                MCF-->>MS: ImapConnection / SmtpConnection (đang chạy chế độ dự phòng)
+            else Chỉ có OAuth2
+                MCF-->>MS: 422 GMAIL_NEEDS_REAUTH
+            end
+        end
+    end
+

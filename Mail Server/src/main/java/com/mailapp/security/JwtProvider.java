@@ -88,6 +88,7 @@ public class JwtProvider {
                 .subject(user.getUsername())
                 .claim("uid", user.getId())
                 .claim("identityVersion", 2)
+                .claim("tv", user.getTokenVersion())
                 .claim("username", user.getUsername())
                 .claim("role", user.getRole().name())
                 .id(jti)
@@ -169,6 +170,17 @@ public class JwtProvider {
 
     public String getJti(String token) {
         return parseClaims(token).getId();
+    }
+
+    public long getTokenVersion(Claims claims) {
+        Object tv = claims.get("tv");
+        if (tv == null) {
+            return 0L;
+        }
+        if (tv instanceof Number num) {
+            return num.longValue();
+        }
+        throw new IllegalArgumentException("Invalid JWT token version claim");
     }
 
     public long getExpirationSeconds() {

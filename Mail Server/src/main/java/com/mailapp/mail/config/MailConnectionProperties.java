@@ -62,6 +62,12 @@ public class MailConnectionProperties {
     @Value("${mail.gmail.imap.fetch-size:262144}")
     private int imapFetchSize = 262144;
 
+    @Value("${mail.gmail.imap.max-concurrent-per-account:10}")
+    private int imapMaxConcurrentPerAccount = 10;
+
+    @Value("${mail.gmail.imap.acquire-timeout-ms:10000}")
+    private long imapAcquireTimeoutMs = 10000;
+
     public String getImapHost() { return imapHost; }
     public void setImapHost(String imapHost) { this.imapHost = imapHost; }
 
@@ -109,5 +115,11 @@ public class MailConnectionProperties {
 
     public int getImapFetchSize() { return imapFetchSize; }
     public void setImapFetchSize(int imapFetchSize) { this.imapFetchSize = imapFetchSize; }
+
+    public int getImapMaxConcurrentPerAccount() { return imapMaxConcurrentPerAccount; }
+    public void setImapMaxConcurrentPerAccount(int imapMaxConcurrentPerAccount) { this.imapMaxConcurrentPerAccount = imapMaxConcurrentPerAccount; }
+
+    public long getImapAcquireTimeoutMs() { return imapAcquireTimeoutMs; }
+    public void setImapAcquireTimeoutMs(long imapAcquireTimeoutMs) { this.imapAcquireTimeoutMs = imapAcquireTimeoutMs; }
 }
 

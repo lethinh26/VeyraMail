@@ -52,7 +52,8 @@ RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh \
 # Cài đặt curl phục vụ healthcheck trong container
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 
-# Chuyển sang user non-root
+# Chuyển sang user non-root và đồng bộ múi giờ khớp cấu hình JDBC (Asia/Ho_Chi_Minh)
+ENV TZ=Asia/Ho_Chi_Minh
 USER mailapp:mailapp
 
 # Khai báo cổng HTTPS 8443

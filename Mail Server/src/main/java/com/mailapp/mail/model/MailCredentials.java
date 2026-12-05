@@ -1,5 +1,7 @@
 package com.mailapp.mail.model;
 
+import com.mailapp.exception.AesDecryptionException;
+import com.mailapp.exception.ReauthRequiredException;
 import com.mailapp.mail.AccessTokenProvider;
 import com.mailapp.model.AuthType;
 import com.mailapp.model.GmailAccount;
@@ -47,7 +49,13 @@ public record MailCredentials(
         String secret;
         if (method == AuthType.APP_PASSWORD) {
             Objects.requireNonNull(aesCipher, "AesCipher không được null khi giải mã App Password");
-            secret = aesCipher.decrypt(account.getAppPasswordEncrypted());
+            try {
+                secret = aesCipher.decrypt(account.getAppPasswordEncrypted());
+            } catch (AesDecryptionException e) {
+                throw new ReauthRequiredException(
+                        "Không thể giải mã App Password của Gmail (" + maskEmail(account.getEmail())
+                                + ") do khóa mã hóa hệ thống đã thay đổi hoặc dữ liệu lỗi. Vui lòng cập nhật lại App Password.", e);
+            }
             if (secret == null || secret.isBlank()) {
                 throw new IllegalArgumentException("Không tìm thấy App Password đã mã hóa cho tài khoản: " + maskEmail(account.getEmail()));
             }
@@ -66,9 +74,27 @@ public record MailCredentials(
 
     /**
      * Tạo MailCredentials cho phương thức App Password (dùng khi kiểm tra thông tin nhập từ UI).
+     * Tự động loại bỏ khoảng trắng giữa các nhóm 4 ký tự của App Password Gmail.
      */
     public static MailCredentials ofAppPassword(String email, String rawAppPassword) {
-        return new MailCredentials(email, AuthType.APP_PASSWORD, rawAppPassword);
+        String normalized = rawAppPassword != null ? rawAppPassword.replaceAll("\\s+", "") : null;
+        return new MailCredentials(email, AuthType.APP_PASSWORD, normalized);
+    }
+
+    /**
+     * Kiểm tra chuỗi chỉ chứa ký tự ASCII in được (0x21..0x7E) - yêu cầu của Gmail App Password.
+     */
+    public static boolean isAsciiPrintable(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x21 || c > 0x7E) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

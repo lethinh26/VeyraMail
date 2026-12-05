@@ -32,6 +32,7 @@ import org.eclipse.angus.mail.imap.IMAPMessage;
 import org.eclipse.angus.mail.imap.IMAPStore;
 import org.eclipse.angus.mail.imap.protocol.BASE64MailboxEncoder;
 import org.eclipse.angus.mail.iap.Argument;
+import org.eclipse.angus.mail.smtp.SMTPSendFailedException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -797,6 +798,12 @@ public class MailServiceImpl implements MailService {
             if (e.getValidSentAddresses() != null && e.getValidSentAddresses().length > 0) {
                 throw new MailNetworkException("SMTP đã giao một phần thư. Hãy kiểm tra trước khi gửi lại để tránh trùng lặp.", e);
             }
+            if (e instanceof SMTPSendFailedException smtpEx) {
+                AppException classified = classifySmtpSendFailure(smtpEx);
+                if (classified != null) {
+                    throw classified;
+                }
+            }
             if (e.getInvalidAddresses() != null && e.getInvalidAddresses().length > 0) {
                 throw new AppException(HttpStatus.BAD_REQUEST, "INVALID_EMAIL",
                         "Máy chủ SMTP từ chối một hoặc nhiều địa chỉ người nhận.");
@@ -809,6 +816,33 @@ public class MailServiceImpl implements MailService {
                     ? "Chưa xác định được kết quả gửi thư. Hãy kiểm tra trước khi gửi lại."
                     : "Không thể chuẩn bị gửi thư qua SMTP.", e);
         }
+    }
+
+    /**
+     * Phân loại các mã lỗi SMTP 550 / 552 / 554 của Gmail thành thông điệp tiếng Việt thân thiện
+     * (ví dụ giới hạn gửi thư hằng ngày 550 5.4.5, quá kích thước 552, từ chối chính sách/spam 554).
+     */
+    static AppException classifySmtpSendFailure(SMTPSendFailedException e) {
+        if (e == null) return null;
+        int code = e.getReturnCode();
+        String msg = e.getMessage() != null ? e.getMessage().toLowerCase(Locale.ROOT) : "";
+        if (code == 550) {
+            if (msg.contains("5.4.5") || msg.contains("daily") || msg.contains("sending limit") || msg.contains("quota")) {
+                return new AppException(HttpStatus.TOO_MANY_REQUESTS, "SMTP_DAILY_LIMIT_EXCEEDED",
+                        "Tài khoản Gmail đã vượt giới hạn gửi thư hằng ngày của Google (mã SMTP 550). Vui lòng thử lại sau 24 giờ.");
+            }
+            return new AppException(HttpStatus.BAD_REQUEST, "INVALID_EMAIL",
+                    "Máy chủ SMTP từ chối địa chỉ người nhận hoặc không tìm thấy hộp thư (mã SMTP 550).");
+        }
+        if (code == 552) {
+            return new AppException(HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE",
+                    "Thư hoặc tệp đính kèm vượt quá giới hạn dung lượng của máy chủ Gmail (mã SMTP 552).");
+        }
+        if (code == 554) {
+            return new AppException(HttpStatus.UNPROCESSABLE_ENTITY, "SMTP_REJECTED",
+                    "Máy chủ Gmail từ chối gửi thư theo chính sách chống thư rác hoặc bảo mật (mã SMTP 554).");
+        }
+        return null;
     }
 
     private void validateSendContent(SendMailRequest request) {

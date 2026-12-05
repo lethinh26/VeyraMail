@@ -20,5 +20,10 @@ public interface AccessTokenProvider {
      * @throws ReauthRequiredException khi refresh token bị Google thu hồi hoặc hết hạn
      */
     String getValidAccessToken(GmailAccount account);
+
+    /**
+     * Xóa Access Token đang cache trong RAM (dùng khi token hết hạn giữa chừng lúc mở kết nối).
+     */
+    default void invalidateToken(GmailAccount account) {}
 }
 

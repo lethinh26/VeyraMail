@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
 import java.time.Duration;
 
 /**
@@ -52,6 +53,22 @@ public class GoogleOAuthConfig {
         if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
             throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, "GOOGLE_CONFIG_MISSING",
                     "Máy chủ chưa được cấu hình Google Client ID hoặc Client Secret (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET).");
+        }
+        if (redirectUri == null || redirectUri.isBlank()) {
+            throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, "GOOGLE_CONFIG_MISSING",
+                    "Máy chủ chưa được cấu hình Google Redirect URI (GOOGLE_REDIRECT_URI).");
+        }
+        try {
+            URI parsed = URI.create(redirectUri.trim());
+            String scheme = parsed.getScheme();
+            if ((!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))
+                    || parsed.getHost() == null || parsed.getHost().isBlank()) {
+                throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, "GOOGLE_CONFIG_MISSING",
+                        "Cấu hình GOOGLE_REDIRECT_URI không hợp lệ (cần dạng http(s)://host/path).");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, "GOOGLE_CONFIG_MISSING",
+                    "Cấu hình GOOGLE_REDIRECT_URI không đúng định dạng URI.");
         }
     }
 

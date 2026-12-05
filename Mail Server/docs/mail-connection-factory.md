@@ -288,6 +288,15 @@ Evidence G5: Mail Client/build/acceptance/client-round-G5-suite-summary.json (4 
 
 PASS manual local scope interface: 03 M07 tách Interface MailConnectionFactory, implementation App Password, XOAUTH2 và Test factory kết nối thật; 02 C3 chốt interface sớm. G4 R02–R10 actual raw Store/Transport caller-owned connect/close và lỗi scope; H/B/T/F wrapper HTTP/lease/timeout; config có code/test. CLI không gọi là Postman. 4358-M.04 S/L remote hostname/TLS/timeout và hai auth mode vẫn phải thỏa AM-4361-M.02/C.02.
 
+## Cập nhật kiểm toán M07 — 05/12/2026
+
+- **Giới hạn đồng thời IMAP theo tài khoản (`Semaphore`):** `mail.gmail.imap.max-concurrent-per-account=10` (mặc định 10 < giới hạn ~15 của Gmail) và `mail.gmail.imap.acquire-timeout-ms=10000`. Permit được cấp trong `doOpenImap` và chắc chắn giải phóng trong `ImapConnection.close()` hoặc nhánh lỗi; `evictAccountConnections(mailboxId)` đóng kết nối idle và xóa semaphore khi xóa liên kết.
+- **Dọn MDC trong `finally`:** `executeWithMonitoring` và `testImap` chỉ `MDC.remove("correlationId")` khi chính factory tạo mới, không rò rỉ sang request khác và không xóa `correlationId` của caller bên ngoài.
+- **Làm mới 1 lần khi OAuth2 token hết hạn giữa chừng:** Khi `connect()` bằng access token đang cache bị từ chối, factory gọi `accessTokenProvider.invalidateToken(account)` và làm mới đúng 1 lần trước khi chuyển `NEEDS_REAUTH` (hoặc fallback sang App Password).
+- **Xử lý `[UNAVAILABLE]` và SMTP `550/552/554`:** `[UNAVAILABLE]` / `Temporary System Problem` map sang `MailNetworkException` (tạm thời, không đánh `NEEDS_REAUTH` oan); SMTP `550 5.4.5` -> `429 SMTP_DAILY_LIMIT_EXCEEDED`, `552` -> `413 PAYLOAD_TOO_LARGE`, `554` -> `422 SMTP_REJECTED`.
+- **Độ bền & Đa ngôn ngữ:** `FolderCountReader` khôi phục `Thread.currentThread().interrupt()` khi bị ngắt; `GmailFolderResolver` mở rộng fallback đa ngôn ngữ (EN, VI, FR, DE, ES, JA, ZH, KO, PT, `[Google Mail]/...`) và khớp trên `allFolders` prefetched trước (0 round-trip mạng); thay `synchronized` ở `poolLock` và `OAuth2ServiceImpl.accountLocks` sang `ReentrantLock` giảm Virtual Thread pinning (đo thực nghiệm 4 luồng IMAPS song song trên Virtual Threads với `-Djdk.tracePinnedThreads=short`: 360ms đồng thời, 0 pinning trong mã ứng dụng).
+- **Suite hồi quy mới:** `M07MailFactoryAuditRegressionTest` (10/10 PASS), bổ sung assertion thật cho `XOAuth2IntegrationTest#testXOAuth2SessionProperties`.
+
 PASS manual local scope implementation App Password theo 03 M07: G4 R02–R10 raw AES synthetic, IMAPS/SMTP caller-owned; H/F/G/T connect/close/error/recovery thực local. F204/F205 deny trên link đã có, không phải POST wrong App Password. 4359-M.03 S/H/L vẫn phải thỏa AM-4314-M.03/M.04 (POST link/probe), AM-4396-M.02/M.03 (dedicated 2FA/standalone) và AM-4361-M.02/C.02 (remote TLS/timeout). Không claim Gmail thật.
 
 Giữ shared 4320-M.05, 4358-M.04, 4359-M.03: remote hostname/TLS/timeout cả hai auth mode, special-use/count, delivery/read-back/hash/targeted cleanup. Manual/contract/privacy live vẫn OPEN.

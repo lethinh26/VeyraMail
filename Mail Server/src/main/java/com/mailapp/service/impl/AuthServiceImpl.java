@@ -12,10 +12,15 @@ import com.mailapp.service.AuthService;
 import com.mailapp.service.SystemSettingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.text.Normalizer;
+import java.util.regex.Pattern;
 
 /**
  * Triển khai nghiệp vụ xác thực hệ thống:
@@ -32,6 +37,7 @@ public class AuthServiceImpl implements AuthService {
 
     // Hash BCrypt mẫu work-factor 10 để chạy phép tính thời gian thực khi user không tồn tại
     private static final String DUMMY_BCRYPT_HASH = "$2a$10$7EqJtq98hPqEX7fNZaFWoO.8H5L0o.Pq.jIqY5qE4q8o8y2h2n2vO";
+    private static final Pattern CONTROL_OR_FORMAT_CHARS = Pattern.compile("[\\p{Cc}\\p{Cf}]");
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -39,6 +45,7 @@ public class AuthServiceImpl implements AuthService {
     private final SystemSettingService systemSettingService;
     private final AuditLogService auditLogService;
     private final LoginRateLimiter loginRateLimiter;
+    private final int maxRegistrationsPerIpWindow;
 
     public AuthServiceImpl(
             UserRepository userRepository,
@@ -47,12 +54,25 @@ public class AuthServiceImpl implements AuthService {
             SystemSettingService systemSettingService,
             AuditLogService auditLogService,
             LoginRateLimiter loginRateLimiter) {
+        this(userRepository, passwordEncoder, jwtProvider, systemSettingService, auditLogService, loginRateLimiter, 30);
+    }
+
+    @Autowired
+    public AuthServiceImpl(
+            UserRepository userRepository,
+            PasswordEncoder passwordEncoder,
+            JwtProvider jwtProvider,
+            SystemSettingService systemSettingService,
+            AuditLogService auditLogService,
+            LoginRateLimiter loginRateLimiter,
+            @Value("${mailapp.auth.register-rate-limit.max-attempts:30}") int maxRegistrationsPerIpWindow) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtProvider = jwtProvider;
         this.systemSettingService = systemSettingService;
         this.auditLogService = auditLogService;
         this.loginRateLimiter = loginRateLimiter;
+        this.maxRegistrationsPerIpWindow = maxRegistrationsPerIpWindow;
     }
 
     @Override
@@ -149,10 +169,13 @@ public class AuthServiceImpl implements AuthService {
                     "Chức năng đăng ký tài khoản mới hiện đang bị tạm khóa.");
         }
 
-        // 3. Áp dụng Rate Limit cho IP đăng ký
+        // 3. Áp dụng Rate Limit cho IP đăng ký (cả giới hạn chống spam tạo mới lẫn chống dò trùng)
+        loginRateLimiter.checkFixedLimit("register-create", clientIp, maxRegistrationsPerIpWindow,
+                "Bạn đã đăng ký quá nhiều tài khoản từ địa chỉ IP này.");
         loginRateLimiter.checkLimit("register", clientIp);
 
-        String username = request.username().trim();
+        String username = normalizeUnicodeNfc(request.username());
+        String fullName = normalizeAndValidateFullName(request.fullName());
         String password = request.password();
 
         // 4. Kiểm tra chính sách mật khẩu (tối thiểu 8 ký tự, có chữ cái và chữ số)
@@ -163,7 +186,7 @@ public class AuthServiceImpl implements AuthService {
             loginRateLimiter.recordFailedAttempt("register", clientIp);
             throw new AppException(HttpStatus.CONFLICT, "USERNAME_TAKEN", "Tên đăng nhập '" + username + "' đã được sử dụng.");
         }
-        String normalizedEmail = request.email().trim().toLowerCase(java.util.Locale.ROOT);
+        String normalizedEmail = normalizeUnicodeNfc(request.email()).toLowerCase(java.util.Locale.ROOT);
         if (userRepository.findByEmailIgnoreCase(normalizedEmail).isPresent()) {
             loginRateLimiter.recordFailedAttempt("register", clientIp);
             throw new AppException(HttpStatus.CONFLICT, "EMAIL_TAKEN",
@@ -175,7 +198,7 @@ public class AuthServiceImpl implements AuthService {
         User user = new User();
         user.setUsername(username);
         user.setPasswordHash(passwordEncoder.encode(password));
-        user.setFullName(request.fullName().trim());
+        user.setFullName(fullName);
         user.setEmail(normalizedEmail);
         user.setRole(Role.USER); // Bỏ qua bất kỳ giá trị role nào client gửi lên
         user.setEnabled(true);
@@ -183,8 +206,9 @@ public class AuthServiceImpl implements AuthService {
 
         User savedUser = userRepository.save(user);
 
-        // 7. Ghi Audit Log và xóa bộ đếm rate limit
+        // 7. Ghi Audit Log, ghi nhận lượt đăng ký tạo mới của IP và xóa bộ đếm lỗi trùng
         auditLogService.log(savedUser.getId(), "REGISTER", "Đăng ký tài khoản mới thành công", clientIp);
+        loginRateLimiter.recordFixedAttempt("register-create", clientIp);
         loginRateLimiter.recordSuccess("register", clientIp);
         log.info("Đã đăng ký tài khoản mới: id={}, username={}", savedUser.getId(), savedUser.getUsername());
 
@@ -232,9 +256,10 @@ public class AuthServiceImpl implements AuthService {
         // 4. Kiểm tra chính sách mật khẩu
         validatePasswordPolicy(newPassword);
 
-        // 5. Cập nhật mật khẩu mới và bỏ cờ must_change_password
+        // 5. Cập nhật mật khẩu mới, bỏ cờ must_change_password và tăng tokenVersion để vô hiệu mọi JWT cũ
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.setMustChangePassword(false);
+        user.incrementTokenVersion();
         userRepository.save(user);
 
         // 6. Xóa bộ đếm rate limit và ghi audit (TUYỆT ĐỐI KHÔNG GHI MẬT KHẨU)
@@ -268,5 +293,22 @@ public class AuthServiceImpl implements AuthService {
         if (!hasLetter || !hasDigit) {
             throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Mật khẩu phải bao gồm cả chữ cái và chữ số.");
         }
+    }
+
+    private String normalizeUnicodeNfc(String value) {
+        if (value == null) return "";
+        return Normalizer.normalize(value.trim(), Normalizer.Form.NFC);
+    }
+
+    private String normalizeAndValidateFullName(String rawFullName) {
+        String normalized = normalizeUnicodeNfc(rawFullName);
+        if (normalized.isBlank()) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Họ tên không được để trống.");
+        }
+        if (CONTROL_OR_FORMAT_CHARS.matcher(normalized).find()) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Họ tên chứa ký tự điều khiển hoặc ký tự định dạng ẩn không hợp lệ.");
+        }
+        return normalized;
     }
 }
