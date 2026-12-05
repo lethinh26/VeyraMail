@@ -7,6 +7,7 @@ import com.mailapp.dto.AuthorizeUrlResponse;
 import com.mailapp.dto.GmailAccountResponse.LinkOutcome;
 import com.mailapp.dto.LoginResponse;
 import com.mailapp.dto.UserDto;
+import com.mailapp.exception.AesDecryptionException;
 import com.mailapp.exception.AppException;
 import com.mailapp.exception.GmailAccountChangedException;
 import com.mailapp.exception.ReauthRequiredException;
@@ -46,8 +47,10 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Triển khai các nghiệp vụ liên quan đến Google OAuth2 và XOAUTH2.
@@ -63,6 +66,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
 
     private static final String GMAIL_SCOPES = "https://mail.google.com/ openid email profile";
     private static final int MAX_AVATAR_BYTES = 512 * 1024; // 512 KB
+    private static final ZoneId APP_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     // Cache entries belong to the exact linked grant, not just the row ID.
     // A null token is a rejected-grant marker for concurrent stale snapshots.
@@ -98,10 +102,11 @@ public class OAuth2ServiceImpl implements OAuth2Service {
             .expireAfterWrite(java.time.Duration.ofHours(1))
             .build();
 
-    // Khóa đồng bộ theo từng ID tài khoản Gmail để tránh 2 request cùng refresh một lúc
-    private final Object[] accountLocks = new Object[256];
+    // Khóa striped ReentrantLock cố định 256 phần tử theo ID tài khoản Gmail:
+    // chống race condition khi refresh đồng thời, không rò rỉ bộ nhớ và không ghim Java 21 Virtual Threads.
+    private final ReentrantLock[] accountLocks = new ReentrantLock[256];
     {
-        java.util.Arrays.setAll(accountLocks, ignored -> new Object());
+        java.util.Arrays.setAll(accountLocks, ignored -> new ReentrantLock());
     }
 
     public OAuth2ServiceImpl(GoogleOAuthConfig oAuthConfig,
@@ -312,6 +317,12 @@ public class OAuth2ServiceImpl implements OAuth2Service {
             return callbackFailure(entry, "MISSING_CODE", null, "Không nhận được mã ủy quyền (code) từ Google.");
         }
 
+        try {
+            oAuthConfig.validateConfig();
+        } catch (AppException ex) {
+            return callbackFailure(entry, ex.getCode(), null, ex.getMessage());
+        }
+
         GoogleTokenResponse tokenResponse;
         try {
             MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
@@ -328,6 +339,14 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                     .body(body)
                     .retrieve()
                     .body(GoogleTokenResponse.class);
+        } catch (RestClientResponseException e) {
+            log.warn("Lỗi khi đổi code lấy token từ Google OAuth2: status={}", e.getStatusCode());
+            if (e.getStatusCode().value() == 400 && isInvalidGrant(e)) {
+                return callbackFailure(entry, "GOOGLE_TOKEN_ERROR", null,
+                        "Mã ủy quyền Google đã hết hạn hoặc đã được sử dụng. Vui lòng quay lại ứng dụng và thử liên kết lại.");
+            }
+            return callbackFailure(entry, "GOOGLE_TOKEN_ERROR", null,
+                    "Máy chủ Google từ chối đổi mã truy cập. Vui lòng quay lại ứng dụng và thử lại.");
         } catch (Exception e) {
             log.error("Lỗi khi đổi code lấy token từ Google OAuth2: {}", e.getClass().getSimpleName());
             return callbackFailure(entry, "GOOGLE_TOKEN_ERROR", null, "Không thể kết nối đến máy chủ Google để đổi mã truy cập. Vui lòng thử lại.");
@@ -387,7 +406,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
         if (profile == null || profile.emailAddress() == null || profile.emailAddress().isBlank()) {
             return callbackFailure(entry, "GOOGLE_PROFILE_ERROR", null, "Gmail không trả về địa chỉ hộp thư.");
         }
-        if (!email.equalsIgnoreCase(profile.emailAddress().trim())) {
+        if (!EmailNormalizer.normalizeKey(email).equals(EmailNormalizer.normalizeKey(profile.emailAddress()))) {
             return callbackFailure(entry, "ACCOUNT_MISMATCH", null,
                     "Địa chỉ hộp thư Gmail không khớp danh tính Google đã xác thực.");
         }
@@ -434,7 +453,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                     encryptedRefresh,
                     userInfo.name(),
                     trustedAvatar,
-                    LocalDateTime.now().plusSeconds(expiresIn),
+                    LocalDateTime.ofInstant(Instant.now().plusSeconds(expiresIn), APP_ZONE),
                     entry.accountId(), entry.intent()
             );
             GmailAccount saved = upsert.account();
@@ -450,10 +469,10 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                 case METHOD_UPDATED -> "Cập nhật ủy quyền thành công";
             };
             String htmlMessage = switch (upsert.outcome()) {
-                case CREATED -> "Tài khoản <strong>" + maskedEmail + "</strong> đã được liên kết thành công vào <strong>Veyra Mail</strong>!";
-                case METHOD_ADDED -> "Đã thêm phương thức <strong>Google OAuth2</strong> cho hộp thư <strong>" + maskedEmail
-                        + "</strong> (đặt làm phương thức chính, vẫn giữ App Password dự phòng).";
-                case METHOD_UPDATED -> "Cập nhật ủy quyền thành công cho hộp thư <strong>" + maskedEmail + "</strong>.";
+                case CREATED -> "Tài khoản " + maskedEmail + " đã được liên kết thành công vào Veyra Mail!";
+                case METHOD_ADDED -> "Đã thêm phương thức Google OAuth2 cho hộp thư " + maskedEmail
+                        + " (đặt làm phương thức chính, vẫn giữ App Password dự phòng).";
+                case METHOD_UPDATED -> "Cập nhật ủy quyền thành công cho hộp thư " + maskedEmail + ".";
             };
             return renderHtmlResult(true, heading, email, htmlMessage);
         } catch (AppException ex) {
@@ -486,9 +505,11 @@ public class OAuth2ServiceImpl implements OAuth2Service {
         Long accountId = account.getId();
         String maskedEmail = MailCredentials.maskEmail(account.getEmail());
 
-        // Bounded striped locks avoid retaining an object for every deleted
-        // mailbox. Transient accounts never share the cache or a grant entry.
-        synchronized (accountLock(accountId)) {
+        // Bounded striped ReentrantLocks avoid retaining an object for every deleted
+        // mailbox and avoid pinning Java 21 virtual threads during HTTP/DB I/O.
+        ReentrantLock lock = accountLock(accountId);
+        lock.lock();
+        try {
             // A competing relink/removal/rotation may have committed while
             // this caller waited for the stripe. Do not reuse a cache entry or
             // send an obsolete refresh grant to the provider in that case.
@@ -504,7 +525,16 @@ public class OAuth2ServiceImpl implements OAuth2Service {
 
             oAuthConfig.validateConfig();
 
-            String decryptedRefreshToken = account.hasOAuth() ? aesCipher.decrypt(account.getRefreshTokenEncrypted()) : null;
+            String decryptedRefreshToken;
+            try {
+                decryptedRefreshToken = account.hasOAuth() ? aesCipher.decrypt(account.getRefreshTokenEncrypted()) : null;
+            } catch (AesDecryptionException e) {
+                log.warn("Không thể giải mã Refresh Token cho email {} (AES_KEY đã đổi hoặc dữ liệu lỗi)", maskedEmail);
+                rejectGrant(account, maskedEmail);
+                throw new ReauthRequiredException(
+                        "Không thể giải mã thông tin ủy quyền Gmail (" + maskedEmail
+                                + ") do khóa mã hóa đã thay đổi hoặc dữ liệu lỗi. Vui lòng liên kết lại tài khoản.");
+            }
             if (decryptedRefreshToken == null || decryptedRefreshToken.isBlank()) {
                 rejectGrant(account, maskedEmail);
                 throw new ReauthRequiredException("Không tìm thấy Refresh Token hợp lệ cho Gmail " + maskedEmail + ". Vui lòng liên kết lại.");
@@ -539,7 +569,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
 
                 long expiresIn = response.expiresIn() != null ? response.expiresIn() : 3600L;
                 Instant expiry = Instant.now().plusSeconds(expiresIn);
-                account.setTokenExpiresAt(LocalDateTime.now().plusSeconds(expiresIn));
+                account.setTokenExpiresAt(LocalDateTime.ofInstant(expiry, APP_ZONE));
                 // A rotated refresh token is part of the new grant; never
                 // publish an access token before the corresponding row commits.
                 if (response.refreshToken() != null && !response.refreshToken().isBlank()) {
@@ -570,18 +600,37 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                 throw new AppException(HttpStatus.BAD_GATEWAY, "GMAIL_CONNECTION_ERROR",
                         "Không thể kết nối đến máy chủ Google để làm mới phiên làm việc.", e);
             }
+        } finally {
+            lock.unlock();
         }
     }
 
-    private Object accountLock(Long accountId) {
-        return accountId == null ? new Object() : accountLocks[Math.floorMod(accountId.hashCode(), accountLocks.length)];
+    @Override
+    public void invalidateCachedToken(GmailAccount account) {
+        if (account == null || account.getId() == null) return;
+        ReentrantLock lock = accountLock(account.getId());
+        lock.lock();
+        try {
+            tokenCache.asMap().computeIfPresent(account.getId(),
+                    (id, entry) -> entry.matches(account) && entry.token() != null ? null : entry);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private ReentrantLock accountLock(Long accountId) {
+        return accountId == null ? new ReentrantLock() : accountLocks[Math.floorMod(accountId.hashCode(), accountLocks.length)];
     }
 
     private void rememberToken(GmailAccount account, String token, Instant expiry) {
         if (account.getId() == null || !account.hasOAuth()) return;
-        synchronized (accountLock(account.getId())) {
+        ReentrantLock lock = accountLock(account.getId());
+        lock.lock();
+        try {
             tokenCache.put(account.getId(), new CachedToken(token, expiry,
                     account.getRefreshTokenEncrypted(), account.getUser() == null ? null : account.getUser().getId()));
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -742,7 +791,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
         try {
             gmailAccount = linkService.upsertOAuth2(user, email, encryptedRefresh, userInfo.name(),
                     isTrustedGoogleAvatarUrl(userInfo.picture()) ? userInfo.picture().trim() : null,
-                    LocalDateTime.now().plusSeconds(expiresIn)).account();
+                    LocalDateTime.ofInstant(Instant.now().plusSeconds(expiresIn), APP_ZONE)).account();
         } catch (AppException ex) {
             // Authentication and mailbox linking are separate: a user can log in to
             // change their password, but cannot auto-link a mailbox before doing so.
@@ -770,8 +819,8 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                 user.getId(), mergedExisting, maskedEmail);
 
         String htmlMsg = mergedExisting
-                ? "Đăng nhập thành công! Tài khoản cùng email <strong>" + maskedEmail + "</strong> đã được hợp nhất tự động với phiên <strong>Google OAuth2</strong>."
-                : "Chào mừng! Tài khoản <strong>" + maskedEmail + "</strong> đã được tạo và liên kết sẵn vào <strong>Veyra Mail</strong>.";
+                ? "Đăng nhập thành công! Tài khoản cùng email " + maskedEmail + " đã được hợp nhất tự động với phiên Google OAuth2."
+                : "Chào mừng! Tài khoản " + maskedEmail + " đã được tạo và liên kết sẵn vào Veyra Mail.";
         if (linkWarning != null) {
             htmlMsg = "Đăng nhập thành công. Chưa liên kết được hộp thư Gmail: " + linkWarning;
         }
@@ -887,15 +936,17 @@ public class OAuth2ServiceImpl implements OAuth2Service {
     }
 
     private String renderHtmlResult(boolean success, String title, String rawEmail, String message) {
+        String safeTitle = escapeHtml(title);
+        String safeMessage = escapeHtml(message);
         String accent = success ? "#34d399" : "#fb7185";
         String accentBg = success ? "rgba(16, 185, 129, 0.16)" : "rgba(244, 63, 94, 0.16)";
         String accentBorder = success ? "rgba(52, 211, 153, 0.42)" : "rgba(251, 113, 133, 0.42)";
         String emailChipHtml = "";
         if (rawEmail != null && !rawEmail.isBlank()) {
-            String masked = MailCredentials.maskEmail(rawEmail.trim());
+            String safeMasked = escapeHtml(MailCredentials.maskEmail(rawEmail.trim()));
             emailChipHtml = "        <div style=\"display:inline-block;margin:0 auto 14px auto;padding:6px 14px;border-radius:999px;"
                     + "background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.32);font-size:13px;color:#e2e8f0;\">"
-                    + "Email Google trả về: <strong>" + masked + "</strong></div>\n"
+                    + "Email Google trả về: <strong>" + safeMasked + "</strong></div>\n"
                     + "        <div style=\"font-size:12px;color:#94a3b8;margin-bottom:14px;\">"
                     + "Kiểm tra lại địa chỉ trên nếu bạn có nhiều tài khoản Google.</div>\n";
         }
@@ -908,7 +959,7 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                 "<head>\n" +
                 "    <meta charset=\"UTF-8\">\n" +
                 "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n" +
-                "    <title>" + title + " — Veyra Mail</title>\n" +
+                "    <title>" + safeTitle + " — Veyra Mail</title>\n" +
                 "    <style>\n" +
                 "        * { box-sizing: border-box; }\n" +
                 "        body {\n" +
@@ -1038,12 +1089,34 @@ public class OAuth2ServiceImpl implements OAuth2Service {
                 "            <span class=\"tag\">SECURE MAIL</span>\n" +
                 "        </div>\n" +
                 "        <div class=\"status-ring\">" + statusSvg + "</div>\n" +
-                "        <h2>" + title + "</h2>\n" +
+                "        <h2>" + safeTitle + "</h2>\n" +
                 emailChipHtml +
-                "        <p>" + message + "</p>\n" +
+                "        <p>" + safeMessage + "</p>\n" +
                 "        <div class=\"notice\">Bạn có thể đóng cửa sổ trình duyệt này và quay lại ứng dụng <strong>Veyra Mail</strong>.</div>\n" +
                 "    </div>\n" +
                 "</body>\n" +
                 "</html>";
+    }
+
+    /**
+     * Thoát 5 ký tự HTML đặc biệt theo chuẩn OWASP (giữ nguyên UTF-8 tiếng Việt).
+     */
+    private static String escapeHtml(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(input.length() + 16);
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            switch (c) {
+                case '&' -> sb.append("&amp;");
+                case '<' -> sb.append("&lt;");
+                case '>' -> sb.append("&gt;");
+                case '"' -> sb.append("&quot;");
+                case '\'' -> sb.append("&#x27;");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 }

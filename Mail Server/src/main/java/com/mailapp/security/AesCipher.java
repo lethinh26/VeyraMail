@@ -1,5 +1,6 @@
 package com.mailapp.security;
 
+import com.mailapp.exception.AesDecryptionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -129,7 +130,7 @@ public class AesCipher {
             byte[] plainBytes = cipher.doFinal(cipherText);
             return new String(plainBytes, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            throw new RuntimeException("Lỗi khi giải mã dữ liệu với AES-GCM", e);
+            throw new AesDecryptionException("Lỗi khi giải mã dữ liệu với AES-GCM", e);
         }
     }
 }

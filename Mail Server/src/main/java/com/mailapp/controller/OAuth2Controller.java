@@ -76,6 +76,9 @@ public class OAuth2Controller {
             @RequestParam(value = "error_description", required = false) String errorDescription) {
 
         String resultHtml = oauth2Service.handleCallback(code, state, error, errorDescription);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(resultHtml);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'")
+                .body(resultHtml);
     }
 }
