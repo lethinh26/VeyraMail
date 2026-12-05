@@ -2,6 +2,7 @@ package com.mailapp.mail.service;
 
 import com.mailapp.dto.mail.MailDtos.*;
 import com.mailapp.exception.AppException;
+import com.mailapp.exception.GmailAccountChangedException;
 import com.mailapp.exception.MailConnectionException;
 import com.mailapp.exception.MailAuthException;
 import com.mailapp.exception.MailNetworkException;
@@ -156,6 +157,54 @@ public class MailServiceImpl implements MailService {
         return account;
     }
 
+    /**
+     * Inbox and folder discovery intentionally run concurrently. A successful
+     * OAuth token refresh (or harmless profile metadata update) can advance the
+     * database revision while the other request is opening its IMAP lease.
+     * Keep the factory's strict revision checks; only a new, owner-validated
+     * read attempt may use the newer snapshot, and only for the same grant.
+     * Never reuse this helper for a send, flag/Seen change or delete.
+     */
+    private ReadImap openListImap(User currentUser, GmailAccount account, MailReadTrace trace) {
+        Long originalRevision = account.getRevision();
+        ReadGrant grant = ReadGrant.capture(account);
+        try {
+            return new ReadImap(account, mailConnectionFactory.openImap(account));
+        } catch (GmailAccountChangedException conflict) {
+            if (originalRevision == null) throw conflict;
+            trace.stage("reloadAccount");
+            GmailAccount latest = loadAndValidateAccount(currentUser, grant.mailboxId());
+            if (latest.getRevision() == null || latest.getRevision() <= originalRevision
+                    || !grant.equals(ReadGrant.capture(latest))) {
+                // A real relink, credential rotation/removal or permission
+                // change is not an automatic retry.
+                throw conflict;
+            }
+            trace.count("accountRevisionRetry", true);
+            trace.stage("connect");
+            // One retry only; all ownership and revision guards run again.
+            return new ReadImap(latest, mailConnectionFactory.openImap(latest));
+        }
+    }
+
+    private record ReadGrant(Long mailboxId, Long ownerId, String email, String emailKey,
+                             java.time.LocalDateTime createdAt, AuthType preferredMethod,
+                             AccountStatus status, boolean fallbackActive,
+                             String encryptedAppPassword, String encryptedRefreshToken) {
+        private static ReadGrant capture(GmailAccount account) {
+            return new ReadGrant(account.getId(), account.getUser() == null ? null : account.getUser().getId(),
+                    account.getEmail(), account.getEmailKey(), account.getCreatedAt(),
+                    account.getPreferredMethod(), account.getStatus(), account.isFallbackActive(),
+                    account.getAppPasswordEncrypted(), account.getRefreshTokenEncrypted());
+        }
+
+        @Override public String toString() { return "ReadGrant[redacted]"; }
+    }
+
+    private record ReadImap(GmailAccount account, ImapConnection connection) implements AutoCloseable {
+        @Override public void close() { connection.close(); }
+    }
+
     // =========================================================================
     // 2. Danh sách thư mục (GET /api/mails/folders)
     // =========================================================================
@@ -178,7 +227,8 @@ public class MailServiceImpl implements MailService {
 
         trace.count("cacheHit", false);
         trace.stage("connect");
-        try (ImapConnection imap = mailConnectionFactory.openImap(account)) {
+        try (ReadImap opened = openListImap(currentUser, account, trace)) {
+            ImapConnection imap = opened.connection();
             try {
                 Store store = imap.getStore();
                 Set<String> seenImapNames = new LinkedHashSet<>();
@@ -259,7 +309,11 @@ public class MailServiceImpl implements MailService {
                 }
 
                 List<MailFolderDto> result = specialDtos;
-                folderRamCache.put(cacheKey, List.copyOf(result));
+                // The opening operation may itself refresh OAuth or retry on
+                // a metadata-only revision change. Cache only the opened revision.
+                FolderCacheKey openedKey = new FolderCacheKey(currentUser.getId(), gmailId,
+                        opened.account().getRevision());
+                folderRamCache.put(openedKey, List.copyOf(result));
                 trace.stage("close");
                 return result;
             } catch (AppException e) {
@@ -303,7 +357,8 @@ public class MailServiceImpl implements MailService {
 
         trace.count("pageSize", safeSize);
         trace.stage("connect");
-        try (ImapConnection imap = mailConnectionFactory.openImap(account)) {
+        try (ReadImap opened = openListImap(currentUser, account, trace)) {
+            ImapConnection imap = opened.connection();
             try {
                 trace.stage("resolve");
                 Folder folder = resolveFolderByName(imap.getStore(), folderName);

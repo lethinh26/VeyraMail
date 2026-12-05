@@ -3,6 +3,7 @@ package com.mailapp.mail.service;
 import com.mailapp.dto.mail.MailDtos.MailListResponse;
 import com.mailapp.dto.mail.MailDtos.SendMailRequest;
 import com.mailapp.exception.AppException;
+import com.mailapp.exception.GmailAccountChangedException;
 import com.mailapp.exception.MailNetworkException;
 import com.mailapp.mail.ImapConnection;
 import com.mailapp.mail.MailConnectionFactory;
@@ -44,6 +45,7 @@ class MailServiceFailureRegressionTest {
     private final User user = new User(1L, "user", "user@example.test", Role.USER);
     private final GmailAccount account = new GmailAccount();
     private final MailConnectionFactory factory = mock(MailConnectionFactory.class);
+    private final GmailAccountRepository repository = mock(GmailAccountRepository.class);
     private final SystemSettingService settings = mock(SystemSettingService.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final Store store = mock(Store.class);
@@ -59,7 +61,6 @@ class MailServiceFailureRegressionTest {
         account.setUser(user);
         account.setEmail("sender@example.test");
         account.setStatus(AccountStatus.ACTIVE);
-        GmailAccountRepository repository = mock(GmailAccountRepository.class);
         when(repository.findByIdAndUserId(10L, 1L)).thenReturn(Optional.of(account));
         when(settings.isSendMailEnabled()).thenReturn(true);
         when(settings.getMaxAttachmentSizeMb()).thenReturn(1);
@@ -67,6 +68,74 @@ class MailServiceFailureRegressionTest {
         when(factory.openImap(account)).thenAnswer(invocation -> new ImapConnection(store, "***"));
         service = new MailServiceImpl(repository, factory, new GmailFolderResolver(),
                 settings, audit, new HtmlSanitizerService(), new MailHeaderAndRateGuard(30, 15));
+    }
+
+    @Test
+    void repeatedRevisionConflictIsNotRetriedAgain() {
+        GmailAccount updated = newerReadSnapshot();
+        when(repository.findByIdAndUserId(10L, 1L))
+                .thenReturn(Optional.of(account), Optional.of(updated));
+        when(factory.openImap(account)).thenThrow(new GmailAccountChangedException());
+        when(factory.openImap(updated)).thenThrow(new GmailAccountChangedException());
+
+        assertThrows(GmailAccountChangedException.class, () ->
+                service.listMails(user, 10L, "INBOX", 0, 20, null, null, null, null, null));
+        verify(factory, times(1)).openImap(account);
+        verify(factory, times(1)).openImap(updated);
+        verify(repository, times(2)).findByIdAndUserId(10L, 1L);
+    }
+
+    @Test
+    void credentialRotationAndPermissionChangesDoNotReplayARead() {
+        GmailAccount updated = newerReadSnapshot();
+        when(repository.findByIdAndUserId(10L, 1L))
+                .thenReturn(Optional.of(account), Optional.of(updated));
+        when(factory.openImap(account)).thenThrow(new GmailAccountChangedException());
+        updated.setRefreshTokenEncrypted("synthetic-different-grant");
+        assertThrows(GmailAccountChangedException.class, () -> service.listFolders(user, 10L));
+        verify(factory, never()).openImap(updated);
+
+        updated.setRefreshTokenEncrypted(account.getRefreshTokenEncrypted());
+        updated.setStatus(AccountStatus.NEEDS_REAUTH);
+        when(repository.findByIdAndUserId(10L, 1L))
+                .thenReturn(Optional.of(account), Optional.of(updated));
+        AppException denied = assertThrows(AppException.class, () ->
+                service.listMails(user, 10L, "INBOX", 0, 20, null, null, null, null, null));
+        assertEquals("GMAIL_NEEDS_REAUTH", denied.getCode());
+        verify(factory, never()).openImap(updated);
+    }
+
+    @Test
+    void removedMailboxIsNeverReopenedAndInteractiveDetailIsNeverReplayed() {
+        GmailAccount updated = newerReadSnapshot();
+        when(repository.findByIdAndUserId(10L, 1L))
+                .thenReturn(Optional.of(account), Optional.empty());
+        when(factory.openImap(account)).thenThrow(new GmailAccountChangedException());
+        AppException removed = assertThrows(AppException.class, () -> service.listFolders(user, 10L));
+        assertEquals("GMAIL_NOT_OWNED", removed.getCode());
+        verify(factory, never()).openImap(updated);
+
+        when(repository.findByIdAndUserId(10L, 1L))
+                .thenReturn(Optional.of(account), Optional.of(updated));
+        assertThrows(GmailAccountChangedException.class, () ->
+                service.getMailDetail(user, 10L, "INBOX", 7L, false, 9L, true));
+        verify(factory, times(2)).openImap(account);
+        verify(factory, never()).openImap(updated);
+    }
+
+    private GmailAccount newerReadSnapshot() {
+        account.setAuthType(AuthType.OAUTH2);
+        account.setRefreshTokenEncrypted("synthetic-current-grant");
+        org.springframework.test.util.ReflectionTestUtils.setField(account, "revision", 1L);
+        GmailAccount updated = new GmailAccount();
+        updated.setId(account.getId());
+        updated.setUser(user);
+        updated.setEmail(account.getEmail());
+        updated.setAuthType(account.getAuthType());
+        updated.setStatus(account.getStatus());
+        updated.setRefreshTokenEncrypted(account.getRefreshTokenEncrypted());
+        org.springframework.test.util.ReflectionTestUtils.setField(updated, "revision", 2L);
+        return updated;
     }
 
     @Test
