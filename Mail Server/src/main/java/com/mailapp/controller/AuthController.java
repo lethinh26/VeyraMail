@@ -108,7 +108,13 @@ public class AuthController {
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "403", description = "Đăng ký bị khóa (REGISTRATION_DISABLED)",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
-            @ApiResponse(responseCode = "409", description = "Tên đăng nhập đã tồn tại (USERNAME_TAKEN)",
+            @ApiResponse(responseCode = "409", description = "Tên đăng nhập hoặc email đã tồn tại (USERNAME_TAKEN / EMAIL_TAKEN)",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "413", description = "Payload JSON vượt giới hạn 64 KB (PAYLOAD_TOO_LARGE)",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "415", description = "Sai Content-Type (UNSUPPORTED_MEDIA_TYPE)",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "429", description = "Vượt giới hạn đăng ký theo IP (TOO_MANY_ATTEMPTS kèm Retry-After)",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "503", description = "Hệ thống đang bảo trì (MAINTENANCE_MODE)",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
@@ -149,7 +155,7 @@ public class AuthController {
     @PostMapping(value = "/change-password", produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(
             summary = "Đổi mật khẩu tài khoản (EP-A4)",
-            description = "Đổi mật khẩu cho người dùng hiện tại, đặt mustChangePassword=false và cấp JWT Access Token mới."
+            description = "Đổi mật khẩu cho người dùng hiện tại, đặt mustChangePassword=false, tăng token_version để vô hiệu lập tức toàn bộ JWT cũ ở mọi thiết bị và cấp JWT Access Token mới."
     )
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Đổi mật khẩu thành công",

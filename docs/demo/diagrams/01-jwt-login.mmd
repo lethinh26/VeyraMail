@@ -1,0 +1,46 @@
+sequenceDiagram
+    autonumber
+    participant C as Swing Client / PowerShell
+    participant F as AuthPayloadLimitFilter & SecurityFilterChain
+    participant AC as AuthController (EP-A2)
+    participant AS as AuthServiceImpl
+    participant RL as LoginRateLimiter (Caffeine)
+    participant DB as MySQL (users / audit_logs)
+    participant JWT as JwtProvider (HS256)
+
+    C->>F: POST /api/auth/login {username, password}
+    F->>F: Kiểm tra Content-Length & stream <= 64 KB (413 nếu vượt)
+    F->>AC: Chuyển tiếp request (JSON hợp lệ, Content-Type application/json)
+    AC->>AS: login(request, clientIp)
+    AS->>RL: checkLimit(username, clientIp)
+    alt Vượt ngưỡng LOGIN_MAX_FAILED_ATTEMPTS / 15 phút
+        RL-->>C: 429 TOO_MANY_ATTEMPTS + Retry-After
+    end
+    AS->>AS: PasswordPolicy.fitsBcrypt(password) (<= 72 byte UTF-8)
+    AS->>DB: findByUsername(username) OR findByEmailIgnoreCase(username)
+    alt Không tìm thấy user
+        AS->>AS: BCrypt.matches(password, DUMMY_BCRYPT_HASH) (chống timing oracle)
+        AS->>RL: recordFailedAttempt(username, clientIp)
+        AS->>DB: Audit LOGIN_FAILED (detail="UNKNOWN_USER")
+        AS-->>C: 401 UNAUTHORIZED ("Sai tài khoản hoặc mật khẩu")
+    end
+    AS->>DB: lockUserById(id) (PESSIMISTIC_WRITE)
+    AS->>AS: BCrypt.matches(password, user.passwordHash)
+    alt Sai mật khẩu
+        AS->>RL: recordFailedAttempt(username, clientIp)
+        AS->>DB: Audit LOGIN_FAILED (detail="BAD_PASSWORD")
+        AS-->>C: 401 UNAUTHORIZED
+    end
+    alt Tài khoản bị khóa (enabled=false)
+        AS->>DB: Audit LOGIN_FAILED (detail="ACCOUNT_LOCKED")
+        AS-->>C: 403 ACCOUNT_DISABLED
+    end
+    alt MAINTENANCE_MODE=true và role != ADMIN
+        AS->>DB: Audit LOGIN_FAILED (detail="MAINTENANCE_MODE")
+        AS-->>C: 403 MAINTENANCE_MODE
+    end
+    AS->>RL: recordSuccess(username, clientIp)
+    AS->>JWT: generateToken(user) [alg=HS256, sub, uid, tv=tokenVersion, role, jti, exp=24h]
+    AS->>DB: Audit LOGIN (SUCCESS)
+    AS-->>C: 200 OK + Cache-Control: no-store {accessToken, tokenType, expiresIn, user}
+

@@ -78,14 +78,18 @@ Liên kết hoặc bổ sung phương thức App Password cho hộp thư Gmail (
 **Response (`201 Created` hoặc `200 OK`):** Trả `GmailAccountResponse` kèm `outcome` (`CREATED` | `METHOD_ADDED` | `METHOD_UPDATED`) và `message` tiếng Việt thân thiện (che email `u***@gmail.com`).
 
 **Mã lỗi riêng:**
-- `400 VALIDATION_ERROR`: Body không hợp lệ (email tối đa 255 ký tự, displayName tối đa 255 ký tự, App Password 8–64 ký tự).
+- `400 VALIDATION_ERROR`: Body không hợp lệ (email tối đa 255 ký tự, displayName tối đa 255 ký tự, App Password tối thiểu 8 ký tự sau khi bỏ khoảng trắng và chỉ gồm ký tự ASCII in được không dấu).
 - `403 FEATURE_DISABLED`: Cờ `ALLOW_APP_PASSWORD_LINK=false`.
 - `409 GMAIL_DUPLICATE`: CREATE mặc định gặp hộp thư đã liên kết; UPSERT phải được người dùng chọn rõ ràng.
 - `409 GMAIL_LIMIT_REACHED`: Đạt giới hạn `MAX_GMAIL_PER_USER` (chỉ áp dụng khi tạo hộp thư mới).
-- `422 GMAIL_AUTH_FAILED`: Sai email hoặc App Password.
+- `413 PAYLOAD_TOO_LARGE`: Tệp đính kèm quá kích thước hoặc SMTP trả mã `552`.
+- `422 GMAIL_AUTH_FAILED`: Sai email hoặc App Password (hoặc đã bị thu hồi sau khi đổi mật khẩu Google).
+- `422 GMAIL_NEEDS_REAUTH`: OAuth2 bị thu hồi (`invalid_grant`) hoặc không thể giải mã credential do đổi `AES_KEY`/ciphertext hỏng.
 - `422 IMAP_DISABLED`: Gmail chưa bật IMAP (kèm hướng dẫn bật).
 - `422 TWO_STEP_VERIFICATION_REQUIRED`: Tài khoản chưa bật Xác minh 2 bước / yêu cầu App Password.
-- `502 GMAIL_CONNECTION_ERROR`: Lỗi kết nối trong probe liên kết (khác mapping timeout 504 của Mail API). Probe IMAPS mở kết nối riêng, giới hạn từng socket tối đa 10 giây và không retry xác thực.
+- `422 SMTP_REJECTED`: Máy chủ SMTP Gmail từ chối thư theo chính sách chống thư rác/bảo mật (mã `554`).
+- `429 SMTP_DAILY_LIMIT_EXCEEDED`: Tài khoản Gmail vượt giới hạn gửi thư hằng ngày của Google (mã SMTP `550 5.4.5`).
+- `502 GMAIL_CONNECTION_ERROR`: Lỗi kết nối / `[UNAVAILABLE]` tạm thời / vượt giới hạn kết nối IMAP đồng thời (`mail.gmail.imap.max-concurrent-per-account=10`). Probe IMAPS mở kết nối riêng, giới hạn từng socket tối đa 10 giây và không retry xác thực.
 
 ### 1.3. `PATCH /api/gmail-accounts/{id}`
 Đổi tên hiển thị (`displayName`) của tài khoản Gmail.
