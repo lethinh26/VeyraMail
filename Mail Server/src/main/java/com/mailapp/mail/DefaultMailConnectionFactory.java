@@ -44,9 +44,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Cài đặt mặc định của MailConnectionFactory.
@@ -81,8 +84,9 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
      * giảm độ trễ mở thư từ 3-15 giây xuống dưới 500ms và tránh nghẽn handshake tới imap.gmail.com.
      */
     private record PooledStore(Store store, long lastUsedNanos) {}
-    private final Object poolLock = new Object();
+    private final ReentrantLock poolLock = new ReentrantLock();
     private final Map<String, Deque<PooledStore>> imapPool = new HashMap<>();
+    private final ConcurrentHashMap<String, Semaphore> imapPermits = new ConcurrentHashMap<>();
     private boolean poolClosed;
     private ScheduledExecutorService poolMaintenance;
 
@@ -207,41 +211,43 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
     @Override
     public ConnectionTestResult testImap(MailCredentials credentials) {
         Objects.requireNonNull(credentials, "MailCredentials không được null");
+        if (credentials.authType() == AuthType.APP_PASSWORD && !MailCredentials.isAsciiPrintable(credentials.secret())) {
+            return ConnectionTestResult.authFailed(
+                    "App Password chỉ gồm các ký tự chữ và số ASCII không dấu (16 ký tự). Vui lòng tắt bộ gõ tiếng Việt và nhập lại.");
+        }
         long start = System.currentTimeMillis();
         String masked = MailCredentials.maskEmail(credentials.email());
+        CorrelationScope cidScope = acquireCorrelationId();
 
         // Probe submitted credentials with a fresh, unpooled connection, without
         // retrying network or authentication failures.
         try (ImapConnection connection = openImapProbe(credentials)) {
             if (connection.isConnected()) {
                 long duration = System.currentTimeMillis() - start;
-                log.info("[MDC: {}] Thử nghiệm kết nối IMAP thành công cho: {} trong {}ms", getOrSetCorrelationId(), masked, duration);
+                log.info("[MDC: {}] Thử nghiệm kết nối IMAP thành công cho: {} trong {}ms", cidScope.id(), masked, duration);
                 return ConnectionTestResult.ok(duration);
             }
             return ConnectionTestResult.networkError("Không thể hoàn tất kết nối tới máy chủ IMAP.");
         } catch (ReauthRequiredException e) {
             return ConnectionTestResult.authFailed(e.getMessage());
         } catch (ImapDisabledException e) {
-            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: IMAP đang bị tắt cho {}", getOrSetCorrelationId(), masked);
+            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: IMAP đang bị tắt cho {}", cidScope.id(), masked);
             return ConnectionTestResult.imapDisabled(e.getMessage());
         } catch (MailAuthException e) {
-            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: Xác thực không thành công cho {}", getOrSetCorrelationId(), masked);
-            String rawMsg = e.getCause() != null && e.getCause().getMessage() != null
-                    ? e.getCause().getMessage().toLowerCase() : "";
-            if (rawMsg.contains("application-specific password")
-                    || rawMsg.contains("second factor")
-                    || rawMsg.contains("2-step")
-                    || rawMsg.contains("less secure")) {
+            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: Xác thực không thành công cho {}", cidScope.id(), masked);
+            if (isTwoStepVerificationCause(e)) {
                 return ConnectionTestResult.twoStepRequired(null);
             }
             return ConnectionTestResult.authFailed(e.getMessage());
         } catch (MailNetworkException e) {
-            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: Lỗi mạng hoặc timeout cho {}", getOrSetCorrelationId(), masked);
+            log.warn("[MDC: {}] Kiểm tra IMAP thất bại: Lỗi mạng hoặc timeout cho {}", cidScope.id(), masked);
             return ConnectionTestResult.networkError(e.getMessage());
         } catch (Exception e) {
             log.error("[MDC: {}] Kiểm tra IMAP thất bại với lỗi không xác định cho {}: {}",
-                    getOrSetCorrelationId(), masked, e.getClass().getSimpleName());
+                    cidScope.id(), masked, e.getClass().getSimpleName());
             return ConnectionTestResult.networkError("Không thể hoàn tất kết nối tới máy chủ IMAP.");
+        } finally {
+            cidScope.close();
         }
     }
 
@@ -265,6 +271,9 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
         } catch (ImapDisabledException e) {
             return ConnectionTestResult.imapDisabled(e.getMessage());
         } catch (MailAuthException e) {
+            if (isTwoStepVerificationCause(e)) {
+                return ConnectionTestResult.twoStepRequired(null);
+            }
             return ConnectionTestResult.authFailed(e.getMessage());
         } catch (MailNetworkException e) {
             return ConnectionTestResult.networkError(e.getMessage());
@@ -297,7 +306,25 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
             try {
                 MailCredentials oauthCreds = MailCredentials.forMethod(
                         account, AuthType.OAUTH2, aesCipher, accessTokenProvider);
-                T connection = opener.apply(oauthCreds);
+                T connection;
+                try {
+                    connection = opener.apply(oauthCreds);
+                } catch (ReauthRequiredException connectAuthEx) {
+                    // Nếu access token trong RAM hết hạn giữa chừng lúc connect(),
+                    // evict cache và thử làm mới đúng 1 lần trước khi đánh dấu NEEDS_REAUTH.
+                    if (accessTokenProvider != null && account.getStatus() != AccountStatus.NEEDS_REAUTH) {
+                        accessTokenProvider.invalidateToken(account);
+                        MailCredentials refreshedCreds = MailCredentials.forMethod(
+                                account, AuthType.OAUTH2, aesCipher, accessTokenProvider);
+                        if (!Objects.equals(refreshedCreds.secret(), oauthCreds.secret())) {
+                            connection = opener.apply(refreshedCreds);
+                        } else {
+                            throw connectAuthEx;
+                        }
+                    } else {
+                        throw connectAuthEx;
+                    }
+                }
                 try {
                     GmailAccountSnapshot.requireCurrent(gmailAccountRepository, account);
                     if (account.isFallbackActive()) {
@@ -397,28 +424,107 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
         boolean usePool = !probe && properties.isPoolEnabled();
         String poolKey = usePool ? buildPoolKey(credentials, mailboxId) : null;
 
-        // 1. Ưu tiên mượn kết nối IMAPS ấm từ pool nếu còn khỏe mạnh và chưa quá idleSeconds
-        if (usePool) {
-            ImapConnection reused = borrowFromPool(poolKey, masked);
-            if (reused != null) {
-                return reused;
-            }
-        }
-
-        Session session = Session.getInstance(imapProperties(credentials, probe));
-        session.setDebug(false);
-
-        Store store = session.getStore("imaps");
+        // Giới hạn số kết nối IMAP đồng thời theo tài khoản (Gmail giới hạn ~15 kết nối/tài khoản)
+        Semaphore permit = !probe ? acquireImapPermit(credentials, mailboxId) : null;
         try {
-            store.connect(properties.getImapHost(), properties.getImapPort(), credentials.email(), credentials.secret());
+            // 1. Ưu tiên mượn kết nối IMAPS ấm từ pool nếu còn khỏe mạnh và chưa quá idleSeconds
             if (usePool) {
-                return new ImapConnection(store, masked, conn -> returnToPool(poolKey, conn));
+                ImapConnection reused = borrowFromPool(poolKey, masked, permit);
+                if (reused != null) {
+                    return reused;
+                }
             }
-            return new ImapConnection(store, masked);
+
+            Session session = Session.getInstance(imapProperties(credentials, probe));
+            session.setDebug(false);
+
+            Store store = session.getStore("imaps");
+            try {
+                store.connect(properties.getImapHost(), properties.getImapPort(), credentials.email(), credentials.secret());
+                if (usePool) {
+                    return new ImapConnection(store, masked, conn -> {
+                        try {
+                            returnToPool(poolKey, conn);
+                        } finally {
+                            releasePermit(permit);
+                        }
+                    });
+                }
+                return new ImapConnection(store, masked, conn -> {
+                    try {
+                        conn.forceCloseStore();
+                    } finally {
+                        releasePermit(permit);
+                    }
+                });
+            } catch (Exception e) {
+                closeStore(store);
+                throw mapException(e, credentials.authType());
+            }
+        } catch (RuntimeException | Error e) {
+            releasePermit(permit);
+            throw e;
         } catch (Exception e) {
-            closeStore(store);
-            throw mapException(e, credentials.authType());
+            releasePermit(permit);
+            throw e;
         }
+    }
+
+    private Semaphore acquireImapPermit(MailCredentials credentials, Long mailboxId) {
+        int maxConcurrent = properties.getImapMaxConcurrentPerAccount();
+        if (maxConcurrent <= 0) {
+            return null;
+        }
+        String permitKey = buildPermitKey(credentials, mailboxId);
+        Semaphore sem = imapPermits.computeIfAbsent(permitKey, k -> new Semaphore(maxConcurrent, true));
+        long timeoutMs = Math.max(50L, properties.getImapAcquireTimeoutMs());
+        try {
+            if (!sem.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)) {
+                throw new MailNetworkException(
+                        "Tài khoản Gmail đang đạt giới hạn kết nối IMAP đồng thời (" + maxConcurrent
+                                + " kết nối). Vui lòng thử lại sau giây lát.",
+                        false);
+            }
+            return sem;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new MailNetworkException("Yêu cầu mở kết nối IMAP bị gián đoạn.", ie, false);
+        }
+    }
+
+    private static void releasePermit(Semaphore permit) {
+        if (permit != null) {
+            permit.release();
+        }
+    }
+
+    private String buildPermitKey(MailCredentials credentials, Long mailboxId) {
+        return mailboxId != null
+                ? "mb:" + mailboxId
+                : "email:" + credentials.email().toLowerCase(Locale.ROOT);
+    }
+
+    @Override
+    public void evictAccountConnections(Long mailboxId) {
+        if (mailboxId == null) {
+            return;
+        }
+        String needle = "|" + mailboxId + "|";
+        List<Store> toClose = new ArrayList<>();
+        poolLock.lock();
+        try {
+            for (var it = imapPool.entrySet().iterator(); it.hasNext(); ) {
+                var entry = it.next();
+                if (entry.getKey().contains(needle)) {
+                    entry.getValue().forEach(ps -> toClose.add(ps.store()));
+                    it.remove();
+                }
+            }
+        } finally {
+            poolLock.unlock();
+        }
+        imapPermits.remove("mb:" + mailboxId);
+        toClose.forEach(DefaultMailConnectionFactory::closeStore);
     }
 
     private Properties imapProperties(MailCredentials credentials, boolean probe) {
@@ -460,21 +566,30 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
         return props;
     }
 
-    private ImapConnection borrowFromPool(String poolKey, String masked) {
+    private ImapConnection borrowFromPool(String poolKey, String masked, Semaphore permit) {
         while (true) {
             PooledStore entry;
-            synchronized (poolLock) {
+            poolLock.lock();
+            try {
                 if (poolClosed) return null;
                 Deque<PooledStore> deque = imapPool.get(poolKey);
                 if (deque == null) return null;
                 entry = deque.pollFirst();
                 if (deque.isEmpty()) imapPool.remove(poolKey);
+            } finally {
+                poolLock.unlock();
             }
             if (entry == null) return null;
             try {
                 if (!expired(entry, System.nanoTime()) && entry.store().isConnected()) {
                     log.debug("Tái sử dụng kết nối IMAPS từ pool cho: {}", masked);
-                    return new ImapConnection(entry.store(), masked, conn -> returnToPool(poolKey, conn));
+                    return new ImapConnection(entry.store(), masked, conn -> {
+                        try {
+                            returnToPool(poolKey, conn);
+                        } finally {
+                            releasePermit(permit);
+                        }
+                    });
                 }
             } catch (Exception ignored) {}
             closeStore(entry.store());
@@ -487,7 +602,8 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
             return;
         }
         int maxPerAccount = Math.max(1, properties.getPoolMaxPerAccount());
-        synchronized (poolLock) {
+        poolLock.lock();
+        try {
             if (!poolClosed && properties.isPoolEnabled()) {
                 Deque<PooledStore> deque = imapPool.computeIfAbsent(poolKey, k -> new ArrayDeque<>());
                 if (deque.size() < maxPerAccount) {
@@ -495,6 +611,8 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
                     return;
                 }
             }
+        } finally {
+            poolLock.unlock();
         }
         conn.forceCloseStore();
     }
@@ -521,7 +639,8 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
 
     @PostConstruct
     void startPoolMaintenance() {
-        synchronized (poolLock) {
+        poolLock.lock();
+        try {
             if (poolClosed || !properties.isPoolEnabled() || poolMaintenance != null) return;
             poolMaintenance = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread t = new Thread(runnable, "mail-imap-idle-reaper");
@@ -529,12 +648,15 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
                 return t;
             });
             poolMaintenance.scheduleWithFixedDelay(() -> evictExpiredIdleStores(System.nanoTime()), 1, 1, TimeUnit.SECONDS);
+        } finally {
+            poolLock.unlock();
         }
     }
 
     void evictExpiredIdleStores(long nowNanos) {
         List<Store> expired = new ArrayList<>();
-        synchronized (poolLock) {
+        poolLock.lock();
+        try {
             for (var iterator = imapPool.entrySet().iterator(); iterator.hasNext();) {
                 Deque<PooledStore> deque = iterator.next().getValue();
                 deque.removeIf(entry -> {
@@ -544,6 +666,8 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
                 });
                 if (deque.isEmpty()) iterator.remove();
             }
+        } finally {
+            poolLock.unlock();
         }
         expired.forEach(DefaultMailConnectionFactory::closeStore);
     }
@@ -557,11 +681,15 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
     @PreDestroy
     public void shutdownPool() {
         List<Store> remaining = new ArrayList<>();
-        synchronized (poolLock) {
+        poolLock.lock();
+        try {
             poolClosed = true;
             if (poolMaintenance != null) poolMaintenance.shutdownNow();
             imapPool.values().forEach(deque -> deque.forEach(entry -> remaining.add(entry.store())));
             imapPool.clear();
+            imapPermits.clear();
+        } finally {
+            poolLock.unlock();
         }
         remaining.forEach(DefaultMailConnectionFactory::closeStore);
     }
@@ -672,21 +800,23 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
     }
 
     private <T> T executeWithMonitoring(String protocol, AuthType authType, String email, CheckedSupplier<T> supplier) {
-        String correlationId = getOrSetCorrelationId();
+        CorrelationScope cidScope = acquireCorrelationId();
+        String correlationId = cidScope.id();
         String masked = MailCredentials.maskEmail(email);
         long start = System.currentTimeMillis();
-        boolean success = false;
 
         log.debug("[MDC: {}] Bắt đầu mở kết nối {} cho email: {}, authType: {}", correlationId, protocol, masked, authType);
 
         try {
             T result = supplier.get();
-            success = true;
             long duration = System.currentTimeMillis() - start;
             log.info("[MDC: {}] Mở kết nối {} thành công cho: {} trong {}ms", correlationId, protocol, masked, duration);
             recordMetric(protocol, authType, true, duration);
             return result;
         } catch (Throwable e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             long duration = System.currentTimeMillis() - start;
             log.warn("[MDC: {}] Mở kết nối {} thất bại cho: {} sau {}ms. Nguyên nhân: {}",
                     correlationId, protocol, masked, duration, e.getClass().getSimpleName());
@@ -695,7 +825,12 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
             if (e instanceof RuntimeException re) {
                 throw re;
             }
+            if (e instanceof Error err) {
+                throw err;
+            }
             throw new MailNetworkException("Không thể hoàn tất kết nối tới máy chủ Mail.", e);
+        } finally {
+            cidScope.close();
         }
     }
 
@@ -713,13 +848,48 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
         }
     }
 
-    private String getOrSetCorrelationId() {
-        String cid = MDC.get("correlationId");
-        if (cid == null || cid.isBlank()) {
-            cid = UUID.randomUUID().toString().substring(0, 8);
-            MDC.put("correlationId", cid);
+    private record CorrelationScope(String id, boolean createdHere) implements AutoCloseable {
+        @Override
+        public void close() {
+            if (createdHere) {
+                MDC.remove("correlationId");
+            }
         }
-        return cid;
+    }
+
+    private CorrelationScope acquireCorrelationId() {
+        String existing = MDC.get("correlationId");
+        if (existing != null && !existing.isBlank()) {
+            return new CorrelationScope(existing, false);
+        }
+        String generated = UUID.randomUUID().toString().substring(0, 8);
+        MDC.put("correlationId", generated);
+        return new CorrelationScope(generated, true);
+    }
+
+    private static boolean isTwoStepVerificationCause(Throwable e) {
+        Throwable cur = e;
+        while (cur != null) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("application-specific password")
+                        || lower.contains("second factor")
+                        || lower.contains("2-step")
+                        || lower.contains("less secure")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isTemporaryUnavailableMessage(String lowerMsg) {
+        return lowerMsg.contains("[unavailable]")
+                || lowerMsg.contains("temporary system problem")
+                || lowerMsg.contains("temporary system error")
+                || lowerMsg.contains("try again later");
     }
 
     private MailConnectionException mapException(Exception e, AuthType authType) {
@@ -729,16 +899,33 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
 
         Throwable current = e;
         while (current != null) {
+            String rawLower = current.getMessage() != null ? current.getMessage().toLowerCase(Locale.ROOT) : "";
+            if (isTemporaryUnavailableMessage(rawLower)) {
+                return new MailNetworkException(
+                        "Máy chủ Gmail đang tạm thời quá tải ([UNAVAILABLE]). Vui lòng thử lại sau giây lát.", current, false);
+            }
+            if (rawLower.contains("too many simultaneous connections")) {
+                return new MailNetworkException(
+                        "Tài khoản Gmail đang vượt giới hạn số kết nối IMAP đồng thời của Google. Vui lòng đóng bớt ứng dụng mail khác và thử lại.",
+                        current, false);
+            }
             if (current instanceof AuthenticationFailedException afe) {
-                String msg = afe.getMessage() != null ? afe.getMessage().toLowerCase() : "";
-                if (msg.contains("imap is disabled") || msg.contains("web browser") || msg.contains("please log in via your web browser")) {
+                if (rawLower.contains("application-specific password")
+                        || rawLower.contains("second factor")
+                        || rawLower.contains("2-step")
+                        || rawLower.contains("less secure")) {
+                    return new MailAuthException(
+                            "Tài khoản Google chưa bật Xác minh 2 bước (2-Step Verification) hoặc cần dùng App Password 16 ký tự.", afe);
+                }
+                if (rawLower.contains("imap is disabled") || rawLower.contains("web browser") || rawLower.contains("please log in via your web browser")) {
                     return new ImapDisabledException(
                             "Tài khoản Gmail chưa bật tính năng IMAP. Vào Gmail Web -> Cài đặt -> Chuyển tiếp và POP/IMAP -> Bật IMAP.", afe);
                 }
                 if (authType == AuthType.OAUTH2) {
                     return new ReauthRequiredException("Gmail không chấp nhận quyền OAuth2. Vui lòng cấp lại quyền truy cập.", afe);
                 }
-                return new MailAuthException("Xác thực Gmail thất bại. Vui lòng kiểm tra lại App Password hoặc quyền truy cập.", afe);
+                return new MailAuthException(
+                        "Xác thực Gmail thất bại. App Password có thể bị sai hoặc đã bị thu hồi sau khi đổi mật khẩu Google; vui lòng tạo lại App Password 16 ký tự.", afe);
             }
             if (current instanceof SocketTimeoutException ste) {
                 return new MailNetworkException("Hết thời gian chờ kết nối tới máy chủ Gmail (Socket Timeout).", ste, true);

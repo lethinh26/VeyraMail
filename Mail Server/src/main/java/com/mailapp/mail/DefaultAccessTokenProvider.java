@@ -31,4 +31,11 @@ public class DefaultAccessTokenProvider implements AccessTokenProvider {
         }
         return oauth2Service.getFreshAccessToken(account);
     }
+
+    @Override
+    public void invalidateToken(GmailAccount account) {
+        if (account != null) {
+            oauth2Service.invalidateCachedToken(account);
+        }
+    }
 }

@@ -132,8 +132,13 @@ public class GmailAccountController {
         String displayEmail = EmailNormalizer.normalizeDisplayEmail(body.email());
         String emailKey = EmailNormalizer.normalizeKey(displayEmail);
         String cleanPassword = body.appPassword().replaceAll("\\s+", "");
-        if (cleanPassword.isBlank()) {
-            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "App Password không được để trống.");
+        if (cleanPassword.length() < 8) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "App Password phải có ít nhất 8 ký tự (thường gồm 16 ký tự không tính khoảng trắng).");
+        }
+        if (!MailCredentials.isAsciiPrintable(cleanPassword)) {
+            throw new AppException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "App Password chỉ gồm các ký tự chữ và số ASCII không dấu. Vui lòng tắt bộ gõ tiếng Việt và thử lại.");
         }
 
         // Chỉ kiểm tra giới hạn MAX_GMAIL_PER_USER nếu đây là hộp thư mới (chưa tồn tại email_key)
@@ -274,6 +279,7 @@ public class GmailAccountController {
                 revokeBestEffort(account, currentUser.getId(), maskedEmail, clientIp);
             }
             gmailAccountRepository.delete(account);
+        mailConnectionFactory.evictAccountConnections(account.getId());
             auditLogService.log(currentUser.getId(), "UNLINK_GMAIL",
                     "Gỡ phương thức cuối cùng (" + targetMethod + ") và hủy liên kết: " + maskedEmail, clientIp);
 
@@ -481,6 +487,7 @@ public class GmailAccountController {
         }
 
         gmailAccountRepository.delete(account);
+        mailConnectionFactory.evictAccountConnections(account.getId());
         auditLogService.log(currentUser.getId(), "UNLINK_GMAIL",
                 "Đã hủy liên kết Gmail: " + email + " (authType=" + account.getAuthType()
                         + ", hasOAuth=" + account.hasOAuth() + ", hasAppPassword=" + account.hasAppPassword() + ")", clientIp);

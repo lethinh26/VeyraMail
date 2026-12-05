@@ -89,7 +89,29 @@ class XOAuth2IntegrationTest {
                 new SimpleMeterRegistry()
         );
 
-        assertNotNull(factory);
+        GmailAccount account = new GmailAccount();
+        account.setId(56L);
+        account.setEmail("xoauth2.props@gmail.com");
+        account.setAuthType(AuthType.OAUTH2);
+        account.setStatus(AccountStatus.ACTIVE);
+        account.setRefreshTokenEncrypted(aesCipher.encrypt("ref-tok"));
+        when(oauth2Service.getFreshAccessToken(account)).thenReturn("acc-tok");
+
+        jakarta.mail.Session imapSession = factory.createSession(account, MailConnectionFactory.Protocol.IMAP);
+        assertEquals("XOAUTH2", imapSession.getProperty("mail.imaps.sasl.mechanisms"));
+        assertEquals("true", imapSession.getProperty("mail.imaps.sasl.enable"));
+        assertEquals("true", imapSession.getProperty("mail.imaps.auth.login.disable"));
+        assertEquals("true", imapSession.getProperty("mail.imaps.auth.plain.disable"));
+        assertEquals("true", imapSession.getProperty("mail.imaps.ssl.checkserveridentity"));
+
+        jakarta.mail.Session smtpSession = factory.createSession(account, MailConnectionFactory.Protocol.SMTP);
+        assertEquals("XOAUTH2", smtpSession.getProperty("mail.smtp.auth.mechanisms"));
+        assertEquals("XOAUTH2", smtpSession.getProperty("mail.smtp.sasl.mechanisms"));
+        assertEquals("true", smtpSession.getProperty("mail.smtp.sasl.enable"));
+        assertEquals("true", smtpSession.getProperty("mail.smtp.auth.login.disable"));
+        assertEquals("true", smtpSession.getProperty("mail.smtp.auth.plain.disable"));
+        assertEquals("true", smtpSession.getProperty("mail.smtp.starttls.required"));
+        assertEquals("true", smtpSession.getProperty("mail.smtp.ssl.checkserveridentity"));
     }
 }
 

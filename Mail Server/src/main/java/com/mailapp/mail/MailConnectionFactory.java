@@ -73,4 +73,9 @@ public interface MailConnectionFactory {
      * Kiểm tra thử kết nối IMAP từ thực thể GmailAccount.
      */
     ConnectionTestResult testImap(GmailAccount account);
+
+    /**
+     * Đóng và xóa sạch các kết nối IMAP idle và semaphore gắn với hộp thư khi hủy liên kết hoặc xóa user.
+     */
+    default void evictAccountConnections(Long mailboxId) {}
 }
