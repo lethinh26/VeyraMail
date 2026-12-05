@@ -10,6 +10,7 @@ import com.mailapp.client.ui.theme.AppIcons;
 import com.mailapp.client.ui.theme.AuthUiKit;
 import com.mailapp.client.ui.theme.Theme;
 import com.mailapp.client.util.ClientConfig;
+import com.mailapp.client.util.RememberedSessionStore;
 import com.mailapp.client.util.SessionStore;
 
 import javax.swing.*;
@@ -68,6 +69,7 @@ public class LoginFrame extends JFrame {
     private PublicConfigDto currentPublicConfig;
     private RegisterFrame activeRegisterFrame;
     private boolean disposed;
+    private boolean restoringSession;
     private int remainingSeconds = 0;
 
     public LoginFrame(ApiClient apiClient) {
@@ -420,7 +422,7 @@ public class LoginFrame extends JFrame {
                 "Quên mật khẩu", JOptionPane.INFORMATION_MESSAGE));
 
         registerButton.addActionListener(e -> {
-            if (disposed || !registerButton.isVisible()
+            if (disposed || restoringSession || !registerButton.isVisible()
                     || currentPublicConfig == null || !currentPublicConfig.registrationEnabled()
                     || currentPublicConfig.maintenanceMode()) return;
             if (activeRegisterFrame != null && activeRegisterFrame.isDisplayable()) {
@@ -554,7 +556,7 @@ public class LoginFrame extends JFrame {
      * rồi nhận JWT vào thẳng MainFrame (kèm hộp thư Gmail & ảnh đại diện sẵn sàng).
      */
     private void executeGoogleOAuthLogin() {
-        if (disposed || !googleLoginButton.isEnabled() || !googleLoginButton.isVisible()) return;
+        if (disposed || restoringSession || !googleLoginButton.isEnabled() || !googleLoginButton.isVisible()) return;
         errorLabel.setText(" ");
         connectionStatusLabel.setText(" ");
         resetBorders();
@@ -682,7 +684,7 @@ public class LoginFrame extends JFrame {
     }
 
     private void executeLogin() {
-        if (!loginButton.isEnabled()) return;
+        if (restoringSession || !loginButton.isEnabled()) return;
         String username = usernameField.getText().trim();
         String password = new String(passwordField.getPassword());
 
@@ -739,15 +741,52 @@ public class LoginFrame extends JFrame {
         worker.execute();
     }
 
+    /** Called only on normal app startup, never automatically after explicit logout. */
+    public void restoreRememberedSession() {
+        RememberedSessionStore remembered = RememberedSessionStore.getInstance();
+        if (disposed || restoringSession || !remembered.hasSavedSession(apiClient)) return;
+        restoringSession = true;
+        loginButton.setLoading(true, "Đang khôi phục phiên...");
+        googleLoginButton.setEnabled(false);
+        usernameField.setEnabled(false);
+        passwordField.setEnabled(false);
+        new SwingWorker<LoginResponse, Void>() {
+            @Override protected LoginResponse doInBackground() throws Exception {
+                return remembered.restore(apiClient);
+            }
+            @Override protected void done() {
+                if (disposed || !isDisplayable()) return;
+                restoringSession = false;
+                loginButton.setLoading(false, "Đăng Nhập");
+                googleLoginButton.setEnabled(true);
+                usernameField.setEnabled(true);
+                passwordField.setEnabled(true);
+                try {
+                    LoginResponse response = get();
+                    if (response != null) handleLoginSuccess(response);
+                } catch (Exception ex) {
+                    int choice = JOptionPane.showOptionDialog(LoginFrame.this,
+                            "Chưa xác minh được phiên đã lưu với máy chủ. Phiên vẫn được giữ để thử lại.",
+                            "Khôi phục phiên đăng nhập", JOptionPane.DEFAULT_OPTION,
+                            JOptionPane.WARNING_MESSAGE, null,
+                            new Object[]{"Thử lại", "Đăng nhập thủ công"}, "Thử lại");
+                    if (choice == 0) restoreRememberedSession();
+                }
+            }
+        }.execute();
+    }
+
     private void handleLoginSuccess(LoginResponse response) {
         if (disposed) return;
         if (activeRegisterFrame != null) activeRegisterFrame.dispose();
         UserDto user = response.user();
+        RememberedSessionStore remembered = RememberedSessionStore.getInstance();
         apiClient.setAccessToken(response.accessToken());
         SessionStore.getInstance().saveSession(response.accessToken(), user);
 
         // Nếu mustChangePassword=true, BẮT BUỘC mở ChangePasswordDialog (modal, không tắt được)
         if (user != null && user.mustChangePassword()) {
+            remembered.forget();
             ChangePasswordDialog dialog = new ChangePasswordDialog(this, apiClient, true);
             dialog.setVisible(true);
 
@@ -757,6 +796,10 @@ public class LoginFrame extends JFrame {
                 errorLabel.setText("Bạn chưa hoàn tất đổi mật khẩu bắt buộc.");
                 return;
             }
+        } else if (!remembered.remember(apiClient) && remembered.canRemember(apiClient)) {
+            JOptionPane.showMessageDialog(this,
+                    "Không thể lưu phiên đăng nhập an toàn trên thiết bị này. Lần mở sau bạn cần đăng nhập lại.",
+                    "Lưu phiên đăng nhập", JOptionPane.WARNING_MESSAGE);
         }
 
         MainFrame mainFrame = new MainFrame(apiClient);

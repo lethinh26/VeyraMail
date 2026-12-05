@@ -26,6 +26,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /**
  * ApiClient kết nối Mail Server qua HTTPS bằng java.net.http.HttpClient.
@@ -508,13 +509,22 @@ public class ApiClient {
      * [M08] Lấy danh sách thư mục của tài khoản Gmail.
      */
     public List<MailFolderDto> getMailFolders(Long gmailId) throws IOException, InterruptedException {
+        return getMailFolders(gmailId, () -> true);
+    }
+
+    public List<MailFolderDto> getMailFolders(Long gmailId, BooleanSupplier stillCurrent)
+            throws IOException, InterruptedException {
         HttpRequest request = newMailRequestBuilder("/api/mails/folders?gmailId=" + gmailId)
                 .GET()
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        handleErrorIfNeeded(response);
-        if (response.body() == null || response.body().isBlank()) return Collections.emptyList();
-        return objectMapper.readValue(response.body(), new TypeReference<List<MailFolderDto>>() {});
+        HttpResponse<String> response = executeMailboxRead(request, stillCurrent);
+        if (response.body() == null || response.body().isBlank())
+            throw new IOException("Máy chủ chưa trả về danh sách thư mục.");
+        List<MailFolderDto> folders = objectMapper.readValue(response.body(), new TypeReference<List<MailFolderDto>>() {});
+        if (folders == null || folders.stream().anyMatch(folder -> folder == null
+                || folder.name() == null || folder.name().isBlank()))
+            throw new IOException("Danh sách thư mục không hợp lệ.");
+        return folders;
     }
 
     /**
@@ -523,6 +533,13 @@ public class ApiClient {
     public MailListResponse getMails(Long gmailId, String folder, int page, int size,
                                      String q, Boolean unread, Boolean hasAttachment,
                                      String from, String since) throws IOException, InterruptedException {
+        return getMails(gmailId, folder, page, size, q, unread, hasAttachment, from, since, () -> true);
+    }
+
+    public MailListResponse getMails(Long gmailId, String folder, int page, int size,
+                                     String q, Boolean unread, Boolean hasAttachment,
+                                     String from, String since, BooleanSupplier stillCurrent)
+            throws IOException, InterruptedException {
         StringBuilder sb = new StringBuilder("/api/mails?gmailId=").append(gmailId)
                 .append("&folder=").append(urlEnc(folder != null ? folder : "INBOX"))
                 .append("&page=").append(page)
@@ -534,7 +551,9 @@ public class ApiClient {
         if (since != null && !since.isBlank()) sb.append("&since=").append(urlEnc(since.trim()));
 
         HttpRequest request = newMailRequestBuilder(sb.toString()).GET().build();
-        return execute(request, MailListResponse.class);
+        HttpResponse<String> response = executeMailboxRead(request, stillCurrent);
+        if (response.body() == null || response.body().isBlank()) return null;
+        return objectMapper.readValue(response.body(), MailListResponse.class);
     }
 
     /**
@@ -921,8 +940,9 @@ public class ApiClient {
                 .timeout(timeout)
                 .header("Accept", "application/json");
 
-        if (accessToken != null && !accessToken.isBlank()) {
-            builder.header("Authorization", "Bearer " + accessToken);
+        String token = accessToken;
+        if (token != null && !token.isBlank()) {
+            builder.header("Authorization", "Bearer " + token);
         }
         return builder;
     }
@@ -935,6 +955,46 @@ public class ApiClient {
             return null;
         }
         return objectMapper.readValue(response.body(), clazz);
+    }
+
+    /** Only list/folders use this path; detail GET may mark a message as seen. */
+    private HttpResponse<String> executeMailboxRead(HttpRequest request, BooleanSupplier stillCurrent)
+            throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        long totalBudget = request.timeout().orElse(Duration.ofSeconds(45)).toNanos();
+        HttpRequest attemptRequest = request;
+        for (int attempt = 0; ; attempt++) {
+            requireCurrentMailboxRead(request, stillCurrent);
+            HttpResponse<String> response = httpClient.send(attemptRequest, HttpResponse.BodyHandlers.ofString());
+            requireCurrentMailboxRead(request, stillCurrent);
+            try {
+                handleErrorIfNeeded(response);
+                return response;
+            } catch (ApiException ex) {
+                int status = ex.getStatusCode();
+                if (attempt != 0 || (status != 502 && status != 503 && status != 504)
+                        || System.nanoTime() - started >= Duration.ofSeconds(10).toNanos()
+                        || "MAINTENANCE_MODE".equalsIgnoreCase(ex.getCode())) throw ex;
+                // Retry a quick gateway failure once; don't double a slow provider timeout.
+                Thread.sleep(500);
+                requireCurrentMailboxRead(request, stillCurrent);
+                long remaining = totalBudget - (System.nanoTime() - started);
+                if (remaining <= 0) throw ex;
+                // Copy the immutable original request, including its authorization, with only a shorter deadline.
+                attemptRequest = HttpRequest.newBuilder(request, (name, value) -> true)
+                        .timeout(Duration.ofNanos(remaining)).build();
+            }
+        }
+    }
+
+    private void requireCurrentMailboxRead(HttpRequest request, BooleanSupplier stillCurrent)
+            throws InterruptedException {
+        String token = accessToken;
+        String auth = token == null || token.isBlank() ? null : "Bearer " + token;
+        if (Thread.currentThread().isInterrupted() || !stillCurrent.getAsBoolean()
+                || !Objects.equals(auth, request.headers().firstValue("Authorization").orElse(null))) {
+            throw new InterruptedException("Mailbox read cancelled");
+        }
     }
 
     private void handleErrorIfNeeded(HttpResponse<String> response) {

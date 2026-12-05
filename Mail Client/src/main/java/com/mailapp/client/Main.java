@@ -74,6 +74,7 @@ public class Main {
                         ApiClient apiClient = new ApiClient();
                         LoginFrame loginFrame = new LoginFrame(apiClient);
                         loginFrame.setVisible(true);
+                        loginFrame.restoreRememberedSession();
                     } catch (Exception ex) {
                         JOptionPane.showMessageDialog(null,
                                 ex.getMessage(),

@@ -4,6 +4,7 @@ import jakarta.persistence.EntityNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,8 +20,20 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.util.pattern.PathPattern;
 
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.InterruptedByTimeoutException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Xử lý ngoại lệ toàn cục.
@@ -45,14 +58,49 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MailConnectionException.class)
     public ResponseEntity<ErrorResponse> handleMailConnectionException(MailConnectionException ex, HttpServletRequest request) {
-        log.warn("Ngoại lệ kết nối Mail [code={}]", ex.getErrorCode());
+        MailFailureDiagnostics diagnostics = mailFailureDiagnostics(ex);
+        // A read or write after the initial IMAP/SMTP connection may wrap a
+        // typed timeout in a generic 502. Preserve the operation's safe message
+        // (especially for mutations whose outcome may be unknown).
+        HttpStatus status = ex.getStatus() == HttpStatus.BAD_GATEWAY && diagnostics.timeout()
+                ? HttpStatus.GATEWAY_TIMEOUT : ex.getStatus();
+        String correlationId = MDC.get("correlationId");
+        if (correlationId == null || !correlationId.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
+            correlationId = UUID.randomUUID().toString();
+        }
+        // Only framework mapping templates and exception class names are safe
+        // here. Never log a resolved URI, query, headers, exception messages
+        // or Throwable (SLF4J would render its sensitive message/stack trace).
+        Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        String route = pattern instanceof PathPattern pathPattern ? pathPattern.getPatternString()
+                : pattern instanceof String template ? template : "unmapped";
+        log.warn("mail_connection_failed status={} code={} route={} correlationId={} rootException={} causeChain={} causeChainComplete={}",
+                status.value(), ex.getErrorCode(), route, correlationId,
+                diagnostics.rootException(), diagnostics.causeChain(), diagnostics.complete());
         ErrorResponse body = ErrorResponse.of(
-            ex.getStatus().value(),
-            ex.getStatus().getReasonPhrase(),
+            status.value(),
+            status.getReasonPhrase(),
             ex.getMessage(),
             ex.getErrorCode(), request.getRequestURI()
         );
-        return ResponseEntity.status(ex.getStatus()).contentType(MediaType.APPLICATION_JSON).body(body);
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(body);
+    }
+
+    private record MailFailureDiagnostics(List<String> causeChain, String rootException, boolean timeout, boolean complete) {}
+
+    private MailFailureDiagnostics mailFailureDiagnostics(Throwable failure) {
+        List<String> classes = new ArrayList<>();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean timeout = false;
+        Throwable cause = failure;
+        while (cause != null && classes.size() < 32 && seen.add(cause)) {
+            classes.add(cause.getClass().getName());
+            timeout |= cause instanceof SocketTimeoutException || cause instanceof HttpTimeoutException
+                    || cause instanceof InterruptedByTimeoutException || cause instanceof TimeoutException;
+            cause = cause.getCause();
+        }
+        boolean complete = cause == null;
+        return new MailFailureDiagnostics(classes, complete ? classes.getLast() : "unknown", timeout, complete);
     }
 
     @ExceptionHandler(RateLimitException.class)

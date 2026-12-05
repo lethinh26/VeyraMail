@@ -6,6 +6,7 @@ import com.mailapp.client.model.UserDto;
 import com.mailapp.client.model.AdminClientDtos.*;
 import com.mailapp.client.model.MailClientDtos.*;
 import com.mailapp.client.net.ApiClient;
+import com.mailapp.client.net.ApiException;
 import com.mailapp.client.ui.dialogs.ComposeDialog;
 import com.mailapp.client.ui.dialogs.GmailManagerDialog;
 import com.mailapp.client.ui.frames.MainFrame;
@@ -30,6 +31,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -123,11 +125,11 @@ class SwingFeatureAcceptanceTest {
                 return List.of(new GmailAccountDto(1L, "fixture@test.local", "Fixture", "APP_PASSWORD", "ACTIVE", null, null, null));
             }
             @Override public byte[] getGmailAccountAvatar(Long id) { return new byte[0]; }
-            @Override public List<MailFolderDto> getMailFolders(Long id) {
+            @Override public List<MailFolderDto> getMailFolders(Long id, BooleanSupplier stillCurrent) {
                 return List.of(new MailFolderDto("INBOX", "INBOX", "Inbox", "INBOX", 25, 25));
             }
             @Override public MailListResponse getMails(Long id, String folder, int page, int size,
-                    String q, Boolean unread, Boolean attachment, String from, String since) {
+                    String q, Boolean unread, Boolean attachment, String from, String since, BooleanSupplier stillCurrent) {
                 List<MailSummaryDto> mails = new ArrayList<>();
                 int first = page * size;
                 long uidBase = "different".equals(q) ? 200 : 100;
@@ -211,6 +213,95 @@ class SwingFeatureAcceptanceTest {
                     && button(frame, "nextPageBtn").isEnabled());
             assertFalse(edt(() -> button(frame, "previousPageBtn").isEnabled()));
         } finally {
+            edt(() -> { frame.dispose(); return null; });
+            session.clearSession();
+        }
+    }
+
+    @Test
+    void inboxDoesNotWaitForFolderCountsAndFailedRefreshKeepsOnlyStaleRows() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        AtomicInteger listCalls = new AtomicInteger();
+        AtomicInteger flagCalls = new AtomicInteger();
+        AtomicInteger detailCalls = new AtomicInteger();
+        AtomicInteger validity = new AtomicInteger(77);
+        AtomicReference<Boolean> failRefresh = new AtomicReference<>(false);
+        CountDownLatch folderStarted = new CountDownLatch(1);
+        CountDownLatch releaseFolders = new CountDownLatch(1);
+        ApiClient fake = new ApiClient("http://localhost:19999") {
+            @Override public List<GmailAccountDto> getGmailAccounts() {
+                return List.of(new GmailAccountDto(1L, "fixture@test.local", "Fixture", "APP_PASSWORD", "ACTIVE", null, null, null));
+            }
+            @Override public byte[] getGmailAccountAvatar(Long id) { return new byte[0]; }
+            @Override public List<MailFolderDto> getMailFolders(Long id, BooleanSupplier stillCurrent) throws InterruptedException {
+                folderStarted.countDown();
+                releaseFolders.await(8, TimeUnit.SECONDS);
+                return List.of(new MailFolderDto("INBOX", "INBOX", "Inbox", "INBOX", 2, 3));
+            }
+            @Override public MailListResponse getMails(Long id, String folder, int page, int size,
+                    String q, Boolean unread, Boolean attachment, String from, String since, BooleanSupplier stillCurrent) {
+                listCalls.incrementAndGet();
+                assertEquals("INBOX", folder);
+                if (failRefresh.get()) throw new ApiException(502, "", "Gateway unavailable");
+                long epoch = validity.get();
+                return new MailListResponse(List.of(new MailSummaryDto(100, epoch, null, List.of(), "Mail", "", null,
+                        new MailFlagsDto(false, false, false, false), 10, false, 0)), page, size, 3, true, epoch);
+            }
+            @Override public MailDetailResponse getMailDetail(Long id, String folder, long uid, boolean loadRemote, Long epoch) {
+                detailCalls.incrementAndGet();
+                throw new ApiException(404, "MAIL_NOT_FOUND", "Fixture detail unavailable");
+            }
+            @Override public MailFlagsDto updateMailFlags(Long id, String folder, long uid, Boolean seen, Boolean flagged, Long epoch) {
+                flagCalls.incrementAndGet();
+                return new MailFlagsDto(false, true, false, false);
+            }
+        };
+        SessionStore session = SessionStore.getInstance();
+        session.clearSession();
+        session.setPublicConfig(new PublicConfigDto(true,true,true,false,true,5,25,20));
+        MainFrame frame = edt(() -> {
+            MainFrame f = new MainFrame(fake, false);
+            f.loadGmailAccounts();
+            return f;
+        });
+        var reload = MainFrame.class.getDeclaredMethod("loadMails", int.class, boolean.class);
+        reload.setAccessible(true);
+        try {
+            JList<?> list = edt(() -> (JList<?>) component(frame, "mailList"));
+            assertTrue(folderStarted.await(5, TimeUnit.SECONDS));
+            await(() -> list.getModel().getSize() == 1 && (Boolean) component(frame, "mailboxReady"));
+            assertEquals(1, listCalls.get());
+            releaseFolders.countDown();
+            await(() -> !(Boolean) component(frame, "foldersLoading"));
+            assertEquals(1, listCalls.get(), "Folder discovery must not issue a duplicate Inbox load");
+            edt(() -> { list.setSelectedIndex(0); return null; });
+            await(() -> detailCalls.get() == 1 && !(Boolean) component(frame, "detailLoading"));
+            failRefresh.set(true);
+            edt(() -> { reload.invoke(frame, 0, false); return null; });
+            await(() -> ((JLabel) component(frame, "mailCountLabel")).getText().contains("Dữ liệu cũ"));
+            edt(() -> {
+                assertEquals(1, list.getModel().getSize());
+                assertEquals(0, list.getSelectedIndex());
+                assertFalse(list.isEnabled());
+                assertFalse((Boolean) component(frame, "mailboxReady"));
+                assertFalse(button(frame, "nextPageBtn").isEnabled());
+                var star = MainFrame.class.getDeclaredMethod("toggleStarForMail", MailSummaryDto.class);
+                star.setAccessible(true);
+                star.invoke(frame, list.getModel().getElementAt(0));
+                assertEquals(0, flagCalls.get());
+                return null;
+            });
+            failRefresh.set(false);
+            edt(() -> { reload.invoke(frame, 0, false); return null; });
+            await(() -> (Boolean) component(frame, "mailboxReady") && list.isEnabled());
+            assertEquals(0, edt(list::getSelectedIndex));
+            assertEquals(1, detailCalls.get(), "Restoring selection must not mark Seen automatically");
+            validity.set(88);
+            edt(() -> { reload.invoke(frame, 0, false); return null; });
+            await(() -> (Boolean) component(frame, "mailboxReady") && (Long) component(frame, "currentUidValidity") == 88L);
+            assertEquals(-1, edt(list::getSelectedIndex), "A reused UID in a different epoch must not restore selection");
+        } finally {
+            releaseFolders.countDown();
             edt(() -> { frame.dispose(); return null; });
             session.clearSession();
         }
@@ -701,6 +792,57 @@ class SwingFeatureAcceptanceTest {
                 if (compose != null) compose.dispose();
             }
         });
+    }
+
+    @Test
+    void briefConfigFailuresKeepComposeAvailableAndRepeatedFailureRecovers() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        AtomicInteger calls = new AtomicInteger();
+        var unavailable = new java.util.concurrent.atomic.AtomicBoolean(true);
+        ApiClient fake = new ApiClient("http://localhost:19999") {
+            @Override public PublicConfigDto getPublicConfig() throws java.io.IOException {
+                calls.incrementAndGet();
+                if (unavailable.get()) throw new java.io.IOException("fixture timeout");
+                return ENABLED;
+            }
+        };
+        SessionStore session = SessionStore.getInstance();
+        session.clearSession();
+        session.setPublicConfig(ENABLED);
+        var refresh = MainFrame.class.getDeclaredMethod("loadPublicConfig");
+        refresh.setAccessible(true);
+        var timer = MainFrame.class.getDeclaredMethod("startConfigRefresh");
+        timer.setAccessible(true);
+        MainFrame frame = edt(() -> {
+            MainFrame f = new MainFrame(fake, false);
+            timer.invoke(f);
+            refresh.invoke(f);
+            return f;
+        });
+        try {
+            await(() -> ((JLabel) component(frame, "serverBadgeLabel")).getText().contains("1/3"));
+            assertTrue(edt(() -> button(frame, "composeBtn").isEnabled()));
+            assertEquals(ENABLED, session.getPublicConfig());
+            // The actual Swing timer retries without an additional user action.
+            await(() -> ((JLabel) component(frame, "serverBadgeLabel")).getText().startsWith("Mất kết nối"));
+            assertEquals(3, calls.get());
+            assertFalse(edt(() -> button(frame, "composeBtn").isEnabled()));
+            assertNull(session.getPublicConfig());
+
+            unavailable.set(false);
+            edt(() -> { refresh.invoke(frame); return null; });
+            await(() -> ((JLabel) component(frame, "serverBadgeLabel")).getText().startsWith("Đã kết nối"));
+            assertTrue(edt(() -> button(frame, "composeBtn").isEnabled()));
+            assertEquals(ENABLED, session.getPublicConfig());
+
+            unavailable.set(true);
+            edt(() -> { refresh.invoke(frame); return null; });
+            await(() -> ((JLabel) component(frame, "serverBadgeLabel")).getText().contains("1/3"));
+            assertTrue(edt(() -> button(frame, "composeBtn").isEnabled()));
+        } finally {
+            edt(() -> { frame.dispose(); return null; });
+            session.clearSession();
+        }
     }
 
     @Test

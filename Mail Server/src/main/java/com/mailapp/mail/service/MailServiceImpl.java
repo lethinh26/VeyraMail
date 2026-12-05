@@ -161,6 +161,7 @@ public class MailServiceImpl implements MailService {
 
     @Override
     public List<MailFolderDto> listFolders(User currentUser, Long gmailId) {
+        MailReadTrace trace = new MailReadTrace("folders");
         GmailAccount account = loadAndValidateAccount(currentUser, gmailId);
         // A relink or method change may invalidate the credentials while
         // retaining the same mailbox id. Never satisfy the new revision's
@@ -168,9 +169,14 @@ public class MailServiceImpl implements MailService {
         FolderCacheKey cacheKey = new FolderCacheKey(currentUser.getId(), gmailId, account.getRevision());
         List<MailFolderDto> cachedFolders = folderRamCache.getIfPresent(cacheKey);
         if (cachedFolders != null) {
+            trace.count("cacheHit", true);
+            trace.count("folders", cachedFolders.size());
+            trace.finish();
             return cachedFolders;
         }
 
+        trace.count("cacheHit", false);
+        trace.stage("connect");
         try (ImapConnection imap = mailConnectionFactory.openImap(account)) {
             try {
                 Store store = imap.getStore();
@@ -178,7 +184,9 @@ public class MailServiceImpl implements MailService {
 
                 // Một lệnh LIST("*") duy nhất cho toàn bộ hộp thư: tái dùng cho cả thư mục
                 // đặc biệt lẫn custom. Trước đây mỗi resolve() tự LIST riêng (6-7 RTT).
+                trace.stage("list");
                 Folder[] allFolders = store.getDefaultFolder().list("*");
+                trace.stage("resolve");
 
                 // 1. Phân giải các thư mục đặc biệt theo thứ tự chuẩn UI
                 List<SpecialFolder> orderedSpecials = List.of(
@@ -229,6 +237,8 @@ public class MailServiceImpl implements MailService {
                 }
 
                 // 3. Đọc STATUS và chỉ cache khi toàn bộ số thư đã được xác nhận.
+                trace.stage("status");
+                trace.count("folders", specialFolders.size() + customFolders.size());
                 Map<Folder, FolderCountReader.FolderCounts> counts = new LinkedHashMap<>();
                 for (Folder f : specialFolders) {
                     counts.put(f, FolderCountReader.read(f));
@@ -249,6 +259,7 @@ public class MailServiceImpl implements MailService {
 
                 List<MailFolderDto> result = specialDtos;
                 folderRamCache.put(cacheKey, List.copyOf(result));
+                trace.stage("close");
                 return result;
             } catch (AppException e) {
                 throw e;
@@ -257,9 +268,13 @@ public class MailServiceImpl implements MailService {
                 throw e;
             }
         } catch (AppException | MailConnectionException e) {
+            trace.failure(e);
             throw e;
         } catch (Exception e) {
-            throw new MailNetworkException("Không thể tải danh sách thư mục Gmail.", e);
+            trace.failure(e);
+            throw new MailNetworkException("Không thể tải danh sách thư mục Gmail.", e, MailReadTrace.isTimeout(e));
+        } finally {
+            trace.finish();
         }
     }
 
@@ -278,32 +293,65 @@ public class MailServiceImpl implements MailService {
                                       Boolean hasAttachment,
                                       String from,
                                       String since) {
+        MailReadTrace trace = new MailReadTrace("list");
         GmailAccount account = loadAndValidateAccount(currentUser, gmailId);
         int safePage = Math.max(0, page);
         int configuredSize = size <= 0 ? systemSettingService.getMailPageSize() : size;
         int safeSize = configuredSize <= 0 ? DEFAULT_PAGE_SIZE : Math.min(configuredSize, MAX_PAGE_SIZE);
         long offset = (long) safePage * safeSize;
 
+        trace.count("pageSize", safeSize);
+        trace.stage("connect");
         try (ImapConnection imap = mailConnectionFactory.openImap(account)) {
             try {
+                trace.stage("resolve");
                 Folder folder = resolveFolderByName(imap.getStore(), folderName);
                 if (folder == null || !folder.exists()) {
                     throw new AppException(HttpStatus.NOT_FOUND, "FOLDER_NOT_FOUND",
                             "Không tìm thấy thư mục: " + folderName);
                 }
 
+                trace.stage("open");
                 folder.open(Folder.READ_ONLY);
                 try {
                     UIDFolder uidFolder = requireUidFolder(folder);
                     long uidValidity = uidFolder.getUIDValidity();
 
                     List<MailSummaryDto> items = new ArrayList<>();
+                    // An unfiltered list can be ordered using only UID and
+                    // INTERNALDATE. If any candidate lacks a received date,
+                    // the old path also checks its sent date to stay exact.
+                    if (hasAttachment == null && unread == null
+                            && (q == null || q.isBlank()) && (from == null || from.isBlank())
+                            && (since == null || since.isBlank()) && folder instanceof IMAPFolder imapFolder) {
+                        trace.stage("dateScan");
+                        ImapDatePage.Selection selected = ImapDatePage.select(imapFolder, offset, safeSize);
+                        if (selected != null) {
+                            trace.count("dateRows", selected.scanned());
+                            trace.stage("pageMetadata");
+                            List<MailSummaryDto> pageItems = readSelectedPage(folder, uidFolder, selected, uidValidity);
+                            if (pageItems != null) {
+                                trace.count("path", "uid-internaldate");
+                                trace.count("envelopeRows", pageItems.size());
+                                trace.count("total", selected.total());
+                                trace.stage("close");
+                                return new MailListResponse(pageItems, safePage, safeSize, selected.total(),
+                                        offset + pageItems.size() < selected.total(), uidValidity);
+                            }
+                        }
+                        trace.count("dateScanFallback", true);
+                    }
+                    trace.count("path", "exact-envelope");
+                    trace.stage("search");
                     Message[] matched = fetchMatchingMessages(folder, q, unread, from, since);
                     // Sequence number/UID order is not guaranteed to equal the exposed
                     // received date (APPEND/COPY/import can introduce older dates).
                     // Sort globally before taking a page, fetching only envelope+UID
                     // metadata for candidates; BODYSTRUCTURE is fetched separately.
+                    trace.count("envelopeRows", matched.length);
+                    trace.stage("orderEnvelope");
                     List<DatedMessage> ordered = orderByDate(folder, uidFolder, matched);
+                    trace.stage("pageMetadata");
                     if (hasAttachment == null) {
                         if (offset < ordered.size()) {
                             int start = (int) offset;
@@ -314,6 +362,8 @@ public class MailServiceImpl implements MailService {
                                 items.add(toSummaryDto(entry, uidValidity, collectAttachmentParts(entry.message()).size()));
                             }
                         }
+                        trace.count("total", ordered.size());
+                        trace.stage("close");
                         return new MailListResponse(items, safePage, safeSize, ordered.size(),
                                 offset + items.size() < ordered.size(), uidValidity);
                     }
@@ -334,6 +384,8 @@ public class MailServiceImpl implements MailService {
                             total++;
                         }
                     }
+                    trace.count("total", total);
+                    trace.stage("close");
                     return new MailListResponse(items, safePage, safeSize, total,
                             offset + items.size() < total, uidValidity);
                 } finally {
@@ -346,9 +398,13 @@ public class MailServiceImpl implements MailService {
                 throw e;
             }
         } catch (AppException | MailConnectionException e) {
+            trace.failure(e);
             throw e;
         } catch (Exception e) {
-            throw new MailNetworkException("Không thể tải danh sách thư.", e);
+            trace.failure(e);
+            throw new MailNetworkException("Không thể tải danh sách thư.", e, MailReadTrace.isTimeout(e));
+        } finally {
+            trace.finish();
         }
     }
 
@@ -364,9 +420,12 @@ public class MailServiceImpl implements MailService {
                                             boolean loadRemote,
                                             Long expectedUidValidity,
                                             boolean markSeen) {
+        MailReadTrace trace = new MailReadTrace("detail");
         GmailAccount account = loadAndValidateAccount(currentUser, gmailId);
+        trace.stage("connect");
         try (ImapConnection imap = mailConnectionFactory.openImap(account)) {
             try {
+                trace.stage("resolve");
                 Folder folder = resolveFolderByName(imap.getStore(), folderName);
                 if (folder == null || !folder.exists()) {
                     throw new AppException(HttpStatus.NOT_FOUND, "FOLDER_NOT_FOUND",
@@ -374,6 +433,7 @@ public class MailServiceImpl implements MailService {
                 }
 
                 int mode = markSeen ? Folder.READ_WRITE : Folder.READ_ONLY;
+                trace.stage("open");
                 folder.open(mode);
                 try {
                     if (folder.getMode() != mode) {
@@ -383,6 +443,7 @@ public class MailServiceImpl implements MailService {
                     long uidValidity = uidFolder.getUIDValidity();
                     verifyUidValidity(expectedUidValidity, uidValidity);
 
+                    trace.stage("lookup");
                     Message msg = uidFolder.getMessageByUID(uid);
                     if (msg == null) {
                         throw new AppException(HttpStatus.NOT_FOUND, "MAIL_NOT_FOUND",
@@ -393,9 +454,11 @@ public class MailServiceImpl implements MailService {
                     if (msg instanceof IMAPMessage imapMessage) {
                         imapMessage.setPeek(true);
                     }
+                    trace.stage("mime");
                     ParsedMailContent parsed = parseMessageContent(msg);
 
                     // Làm sạch HTML bằng jsoup Safelist
+                    trace.stage("sanitize");
                     HtmlSanitizerService.SanitizeResult sanitized = htmlSanitizer.sanitize(parsed.htmlBody, loadRemote);
 
                     String textBody = parsed.textBody;
@@ -414,6 +477,7 @@ public class MailServiceImpl implements MailService {
                     }
 
                     // Chỉ đọc tương tác mới đánh dấu Seen; preview không sửa cờ.
+                    trace.stage("seen");
                     if (markSeen) {
                         if (!msg.isSet(Flags.Flag.SEEN)) {
                             try {
@@ -427,6 +491,8 @@ public class MailServiceImpl implements MailService {
                         }
                     }
 
+                    trace.stage("metadata");
+                    trace.count("attachments", parsed.attachments.size());
                     List<MailAttachmentDto> attachmentDtos = new ArrayList<>();
                     for (int i = 0; i < parsed.attachments.size(); i++) {
                         AttachmentMeta meta = parsed.attachments.get(i);
@@ -461,6 +527,7 @@ public class MailServiceImpl implements MailService {
                             attachmentDtos,
                             extractFlags(msg)
                     );
+                    trace.stage("close");
                     return detailResponse;
                 } finally {
                     safeCloseFolder(imap, folder, false);
@@ -472,9 +539,13 @@ public class MailServiceImpl implements MailService {
                 throw e;
             }
         } catch (AppException | MailConnectionException e) {
+            trace.failure(e);
             throw e;
         } catch (Exception e) {
-            throw new MailNetworkException("Không thể đọc nội dung thư.", e);
+            trace.failure(e);
+            throw new MailNetworkException("Không thể đọc nội dung thư.", e, MailReadTrace.isTimeout(e));
+        } finally {
+            trace.finish();
         }
     }
 
@@ -1114,6 +1185,7 @@ public class MailServiceImpl implements MailService {
                 SearchTerm gmRaw = (SearchTerm) rawTermClass.getConstructor(String.class).newInstance(rawQuery.toString());
                 return folder.search(gmRaw);
             } catch (Exception e) {
+                if (e instanceof MessagingException me && MailReadTrace.isDisconnected(me)) throw me;
                 log.debug("X-GM-RAW không khả dụng, chuyển sang SearchTerm chuẩn.");
             }
         }
@@ -1142,6 +1214,7 @@ public class MailServiceImpl implements MailService {
         try {
             return folder.search(combined);
         } catch (MessagingException e) {
+            if (MailReadTrace.isDisconnected(e)) throw e;
             // Một số máy chủ IMAP (như GreenMail) không hỗ trợ SEARCH với CHARSET UTF-8 -> fallback lọc theo ENVELOPE/FLAGS
             log.debug("IMAP SEARCH bị máy chủ từ chối, chuyển sang lọc cục bộ theo ENVELOPE/FLAGS.");
             return filterMessagesByEnvelope(folder, q, unread, from, since);
@@ -1214,6 +1287,40 @@ public class MailServiceImpl implements MailService {
     }
 
     private record DatedMessage(Message message, long uid, Date date) {}
+
+    /**
+     * Resolve only the selected UIDs, then confirm their identity and exposed
+     * date before publishing a page. A changed mailbox or incomplete metadata
+     * returns null to request the exact fallback.
+     */
+    private List<MailSummaryDto> readSelectedPage(Folder folder, UIDFolder uidFolder,
+                                                   ImapDatePage.Selection selected, long uidValidity) throws Exception {
+        List<ImapDatePage.Row> rows = selected.rows();
+        if (rows.isEmpty()) return List.of();
+        long[] uids = rows.stream().mapToLong(ImapDatePage.Row::uid).toArray();
+        Message[] slice = uidFolder.getMessagesByUID(uids);
+        if (slice == null || slice.length != rows.size() || Arrays.stream(slice).anyMatch(Objects::isNull)) {
+            return null;
+        }
+        fetchEnvelopeProfile(folder, slice);
+        Map<Long, Message> messages = new HashMap<>();
+        for (Message msg : slice) {
+            long uid = uidFolder.getUID(msg);
+            if (uid <= 0 || messages.put(uid, msg) != null) return null;
+        }
+        for (ImapDatePage.Row row : rows) {
+            Message msg = messages.get(row.uid());
+            if (msg == null || !row.date().equals(msg.getReceivedDate())) return null;
+        }
+        if (uidFolder.getUIDValidity() != uidValidity || folder.getMessageCount() != selected.total()) return null;
+        List<MailSummaryDto> items = new ArrayList<>(rows.size());
+        for (ImapDatePage.Row row : rows) {
+            Message msg = messages.get(row.uid());
+            items.add(toSummaryDto(new DatedMessage(msg, row.uid(), row.date()), uidValidity,
+                    collectAttachmentParts(msg).size()));
+        }
+        return items;
+    }
 
     private List<DatedMessage> orderByDate(Folder folder, UIDFolder uidFolder, Message[] matched)
             throws MessagingException {

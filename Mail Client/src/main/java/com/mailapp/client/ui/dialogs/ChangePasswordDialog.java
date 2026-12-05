@@ -5,6 +5,7 @@ import com.mailapp.client.net.ApiClient;
 import com.mailapp.client.net.ApiException;
 import com.mailapp.client.ui.theme.AppIcons;
 import com.mailapp.client.util.PasswordValidator;
+import com.mailapp.client.util.RememberedSessionStore;
 import com.mailapp.client.util.SessionStore;
 
 import javax.swing.*;
@@ -296,6 +297,12 @@ public class ChangePasswordDialog extends JDialog {
                     SessionStore.getInstance().updateToken(response.accessToken());
                     if (response.user() != null) {
                         SessionStore.getInstance().updateUser(response.user());
+                    }
+                    RememberedSessionStore remembered = RememberedSessionStore.getInstance();
+                    if (!remembered.remember(apiClient) && remembered.canRemember(apiClient)) {
+                        JOptionPane.showMessageDialog(ChangePasswordDialog.this,
+                                "Không thể lưu phiên mới an toàn. Lần mở sau bạn cần đăng nhập lại.",
+                                "Lưu phiên đăng nhập", JOptionPane.WARNING_MESSAGE);
                     }
 
                     JOptionPane.showMessageDialog(

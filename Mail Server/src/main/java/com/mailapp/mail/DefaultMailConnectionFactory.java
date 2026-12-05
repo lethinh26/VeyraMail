@@ -740,14 +740,14 @@ public class DefaultMailConnectionFactory implements MailConnectionFactory {
                 }
                 return new MailAuthException("Xác thực Gmail thất bại. Vui lòng kiểm tra lại App Password hoặc quyền truy cập.", afe);
             }
-            if (current instanceof SocketTimeoutException ste) {
-                return new MailNetworkException("Hết thời gian chờ kết nối tới máy chủ Gmail (Socket Timeout).", ste, true);
+            if (current instanceof SocketTimeoutException) {
+                return new MailNetworkException("Hết thời gian chờ kết nối tới máy chủ Gmail (Socket Timeout).", e, true);
             }
             if (current instanceof ConnectException || current instanceof UnknownHostException) {
-                return new MailNetworkException("Không thể kết nối đến máy chủ Gmail (Lỗi mạng hoặc DNS). Vui lòng thử lại sau.", current, false);
+                return new MailNetworkException("Không thể kết nối đến máy chủ Gmail (Lỗi mạng hoặc DNS). Vui lòng thử lại sau.", e, false);
             }
             if (current instanceof SSLHandshakeException || current instanceof SSLException) {
-                return new MailNetworkException("Lỗi bắt tay bảo mật TLS với máy chủ Gmail.", current, false);
+                return new MailNetworkException("Lỗi bắt tay bảo mật TLS với máy chủ Gmail.", e, false);
             }
             current = current.getCause();
         }

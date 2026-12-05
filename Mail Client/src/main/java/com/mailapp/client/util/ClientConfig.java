@@ -58,6 +58,10 @@ public class ClientConfig {
         }
     }
 
+    java.nio.file.Path getConfigDirectory() {
+        return configFile.toPath().toAbsolutePath().getParent();
+    }
+
     public void saveConfig() {
         try (FileOutputStream fos = new FileOutputStream(configFile)) {
             // Không bao giờ ghi token hay password

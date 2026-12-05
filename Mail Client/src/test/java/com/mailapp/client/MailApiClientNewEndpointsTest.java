@@ -17,6 +17,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -210,6 +212,107 @@ class MailApiClientNewEndpointsTest {
 
         GmailAccountDto renamed = apiClient.patchGmailDisplayName(5L, "Tên mới");
         assertEquals("Tên mới", renamed.displayName());
+    }
+
+    @Test
+    void retriesOnlyTransientMailboxReadsWithSameRequest() throws Exception {
+        AtomicInteger listCalls = new AtomicInteger();
+        AtomicInteger folderCalls = new AtomicInteger();
+        AtomicReference<String> firstUri = new AtomicReference<>();
+        server.createContext("/api/mails/folders", ex -> {
+            int attempt = folderCalls.incrementAndGet();
+            respondJson(ex, attempt == 1 ? 503 : 200, attempt == 1 ? "{}" : "[]");
+        });
+        server.createContext("/api/mails", ex -> {
+            int attempt = listCalls.incrementAndGet();
+            String identity = ex.getRequestURI() + " " + ex.getRequestHeaders().getFirst("Authorization");
+            if (attempt == 1) firstUri.set(identity);
+            else assertEquals(firstUri.get(), identity);
+            respondJson(ex, attempt == 1 ? 502 : 200, attempt == 1 ? "{}" :
+                    "{\"items\":[],\"page\":0,\"size\":20,\"total\":0,\"hasMore\":false,\"uidValidity\":77}");
+        });
+        assertEquals(77, apiClient.getMails(1L, "INBOX", 0, 20, null, null, null, null, null).uidValidity());
+        assertTrue(apiClient.getMailFolders(1L).isEmpty());
+        assertEquals(2, listCalls.get());
+        assertEquals(2, folderCalls.get());
+    }
+
+    @Test
+    void retryIsBoundedAndDoesNotRetryMaintenanceOrMutations() throws Exception {
+        AtomicInteger listCalls = new AtomicInteger();
+        AtomicInteger folderCalls = new AtomicInteger();
+        AtomicInteger detailAndDeleteCalls = new AtomicInteger();
+        AtomicInteger flagsCalls = new AtomicInteger();
+        AtomicInteger sendCalls = new AtomicInteger();
+        server.createContext("/api/mails/folders", ex -> {
+            folderCalls.incrementAndGet();
+            respondJson(ex, 503, "{\"code\":\"MAINTENANCE_MODE\"}");
+        });
+        server.createContext("/api/mails/1/INBOX/77/flags", ex -> {
+            flagsCalls.incrementAndGet();
+            respondJson(ex, 502, "{}");
+        });
+        server.createContext("/api/mails/1/INBOX/77", ex -> {
+            detailAndDeleteCalls.incrementAndGet();
+            respondJson(ex, 502, "{}");
+        });
+        server.createContext("/api/mails/send", ex -> {
+            sendCalls.incrementAndGet();
+            ex.getRequestBody().readAllBytes();
+            respondJson(ex, 502, "{}");
+        });
+        server.createContext("/api/mails", ex -> {
+            listCalls.incrementAndGet();
+            respondJson(ex, 504, "{}");
+        });
+        assertEquals(504, assertThrows(ApiException.class,
+                () -> apiClient.getMails(1L, "INBOX", 0, 20, null, null, null, null, null)).getStatusCode());
+        assertEquals(2, listCalls.get());
+        assertEquals("MAINTENANCE_MODE", assertThrows(ApiException.class, () -> apiClient.getMailFolders(1L)).getCode());
+        assertEquals(1, folderCalls.get());
+        assertThrows(ApiException.class, () -> apiClient.getMailDetail(1L, "INBOX", 77L, false, 1L));
+        assertThrows(ApiException.class, () -> apiClient.deleteMail(1L, "INBOX", 77L, false, 1L));
+        assertThrows(ApiException.class, () -> apiClient.updateMailFlags(1L, "INBOX", 77L, true, true, 1L));
+        var payload = new SendMailPayload(1L, List.of("a@b.com"), List.of(), List.of(), "Subject", "Body", null, null, null);
+        assertThrows(ApiException.class, () -> apiClient.sendMailMultipart(payload, List.of()));
+        assertEquals(2, detailAndDeleteCalls.get());
+        assertEquals(1, flagsCalls.get());
+        assertEquals(1, sendCalls.get());
+    }
+
+    @Test
+    void retryStopsWhenMailboxGuardOrTokenChanges() throws Exception {
+        AtomicBoolean current = new AtomicBoolean(true);
+        AtomicInteger listCalls = new AtomicInteger();
+        AtomicInteger folderCalls = new AtomicInteger();
+        server.createContext("/api/mails/folders", ex -> {
+            folderCalls.incrementAndGet();
+            apiClient.clearAccessToken();
+            respondJson(ex, 502, "{}");
+        });
+        server.createContext("/api/mails", ex -> {
+            listCalls.incrementAndGet();
+            current.set(false);
+            respondJson(ex, 502, "{}");
+        });
+        assertThrows(InterruptedException.class, () -> apiClient.getMails(1L, "INBOX", 0, 20,
+                null, null, null, null, null, current::get));
+        assertThrows(InterruptedException.class, () -> apiClient.getMailFolders(1L));
+        assertEquals(1, listCalls.get());
+        assertEquals(1, folderCalls.get());
+    }
+
+    @Test
+    void folderSuccessMustContainAValidArray() throws Exception {
+        AtomicReference<String> body = new AtomicReference<>(" ");
+        server.createContext("/api/mails/folders", ex -> respondJson(ex, 200, body.get()));
+        assertThrows(IOException.class, () -> apiClient.getMailFolders(1L));
+        body.set("null");
+        assertThrows(IOException.class, () -> apiClient.getMailFolders(1L));
+        body.set("[{}]");
+        assertThrows(IOException.class, () -> apiClient.getMailFolders(1L));
+        body.set("[]");
+        assertTrue(apiClient.getMailFolders(1L).isEmpty());
     }
 }
 

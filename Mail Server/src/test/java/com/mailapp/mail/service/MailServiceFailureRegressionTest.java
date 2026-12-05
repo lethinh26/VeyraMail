@@ -52,6 +52,9 @@ class MailServiceFailureRegressionTest {
 
     @BeforeEach
     void setup() {
+        // Jakarta Mail generates Message-ID using the session's local
+        // address. Avoid reverse DNS for the synthetic test messages.
+        session.getProperties().setProperty("mail.from", "fixture@example.test");
         account.setId(10L);
         account.setUser(user);
         account.setEmail("sender@example.test");
@@ -81,6 +84,25 @@ class MailServiceFailureRegressionTest {
         }
         verify(root, times(2)).list("*");
         assertEquals(List.of(true, true), released, "A failed protocol operation must discard the lease");
+    }
+
+    @Test
+    void searchWithKnownSocketTimeoutDoesNotTryAnotherFullScan() throws Exception {
+        IMAPFolder folder = mock(IMAPFolder.class);
+        when(store.getFolder("INBOX")).thenReturn(folder);
+        when(folder.exists()).thenReturn(true);
+        when(folder.getUIDValidity()).thenReturn(9L);
+        when(folder.search(any(SearchTerm.class))).thenThrow(new MessagingException("fixture",
+                new java.net.SocketTimeoutException("fixture")));
+        java.util.List<Boolean> released = new java.util.ArrayList<>();
+        when(factory.openImap(account)).thenAnswer(invocation ->
+                new ImapConnection(store, "***", lease -> released.add(lease.isBroken())));
+        MailNetworkException failure = assertThrows(MailNetworkException.class,
+                () -> service.listMails(user, 10L, "INBOX", 0, 20, "subject", null, null, null, null));
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, failure.getStatus());
+        verify(folder, never()).getMessages();
+        verify(folder, never()).fetch(any(Message[].class), any(FetchProfile.class));
+        assertEquals(List.of(true), released);
     }
 
     @Test
@@ -218,6 +240,47 @@ class MailServiceFailureRegressionTest {
                 profile.contains(FetchProfile.Item.ENVELOPE)
                         && profile.contains(UIDFolder.FetchProfileItem.UID)
                         && !profile.contains(FetchProfile.Item.CONTENT_INFO)));
+    }
+
+    @Test
+    void ordinaryListFetchesFullEnvelopeAndMimeForPageOnly() throws Exception {
+        IMAPFolder folder = mock(IMAPFolder.class);
+        when(store.getFolder("INBOX")).thenReturn(folder);
+        when(folder.exists()).thenReturn(true);
+        when(folder.getUIDValidity()).thenReturn(9L);
+        when(folder.getMessageCount()).thenReturn(2001);
+        IMAPProtocol protocol = ImapDatePageTest.capableProtocol();
+        when(protocol.fetch(1, 2000, "UID INTERNALDATE")).thenReturn(ImapDatePageTest.firstBatch());
+        when(protocol.fetch(2001, 2001, "UID INTERNALDATE")).thenReturn(
+                new org.eclipse.angus.mail.iap.Response[]{
+                        ImapDatePageTest.row(2001, "1-Dec-2026 19:00:00 -0500"), ImapDatePageTest.ok()});
+        when(folder.doCommand(any(IMAPFolder.ProtocolCommand.class))).thenAnswer(call ->
+                call.<IMAPFolder.ProtocolCommand>getArgument(0).doCommand(protocol));
+        long date = java.time.Instant.parse("2026-12-02T00:00:00Z").toEpochMilli();
+        Message first = metadataMessage(1, date, null);
+        Message newest = metadataMessage(2001, date, null);
+        when(folder.getMessagesByUID(any(long[].class))).thenAnswer(call -> {
+            assertArrayEquals(new long[]{2001L, 1L}, call.<long[]>getArgument(0));
+            return new Message[]{newest, first};
+        });
+        when(folder.getUID(any(Message.class))).thenAnswer(call ->
+                (long) call.<Message>getArgument(0).getMessageNumber());
+
+        MailListResponse result = service.listMails(user, 10L, "INBOX", 0, 2,
+                null, null, null, null, null);
+        assertEquals(2001, result.total());
+        assertTrue(result.hasMore());
+        assertEquals(List.of(2001L, 1L), result.items().stream().map(item -> item.uid()).toList());
+        verify(folder, never()).getMessages();
+        verify(folder, times(1)).fetch(any(Message[].class), any(FetchProfile.class));
+        verify(folder).fetch(argThat(rows -> rows.length == 2),
+                argThat(profile -> profile.contains(FetchProfile.Item.ENVELOPE)
+                        && profile.contains(FetchProfile.Item.CONTENT_INFO)
+                        && profile.contains(FetchProfile.Item.FLAGS)));
+        verify(protocol).fetch(1, 2000, "UID INTERNALDATE");
+        verify(protocol).fetch(2001, 2001, "UID INTERNALDATE");
+        verify(newest, never()).getContent();
+        verify(first, never()).getContent();
     }
 
     private Message metadataMessage(int number, Long receivedMs, Long sentMs) throws Exception {

@@ -17,6 +17,7 @@ import com.mailapp.client.util.ClientConfig;
 import com.mailapp.client.util.ClientSafetyUtil;
 import com.mailapp.client.util.FileUtil;
 import com.mailapp.client.util.MailSizeDisplay;
+import com.mailapp.client.util.RememberedSessionStore;
 import com.mailapp.client.util.SessionStore;
 import com.mailapp.client.util.FeatureAdmission;
 
@@ -55,6 +56,7 @@ public class MainFrame extends JFrame {
     // State
     private List<GmailAccountDto> currentGmailAccounts = new ArrayList<>();
     private GmailAccountDto selectedAccount;
+    private GmailAccountDto blockedAccount;
     private List<MailFolderDto> currentFolders = new ArrayList<>();
     private MailFolderDto selectedFolder;
     private int currentPage = 0;
@@ -71,8 +73,12 @@ public class MainFrame extends JFrame {
     private boolean mockupMode = false;
     private volatile boolean closing;
     private boolean configRefreshing;
+    private int configFailures;
     private boolean foldersLoading;
+    private boolean foldersNeedReload;
+    private boolean suppressFolderSelection;
     private boolean suppressDetailSelection;
+    private boolean detailLoading;
     private long accountsRequestGeneration;
     private long userRequestGeneration;
     private boolean forcedPasswordDialogOpen;
@@ -111,6 +117,7 @@ public class MainFrame extends JFrame {
     private record MailIdentity(Long gmailId, String folder, long uidValidity, long uid) {}
     private DefaultListModel<MailFolderDto> folderListModel;
     private JList<MailFolderDto> folderList;
+    private JLabel folderTitleLabel;
 
     // Middle column
     private JTextField searchField;
@@ -377,10 +384,10 @@ public class MainFrame extends JFrame {
         folderSection.setOpaque(false);
         folderSection.setBorder(new EmptyBorder(Theme.SP_2, Theme.SP_2, Theme.SP_2, Theme.SP_2));
 
-        JLabel folderTitle = new JLabel("  THƯ MỤC HỘP THƯ");
-        folderTitle.setFont(Theme.fontTiny().deriveFont(Font.BOLD));
-        folderTitle.setForeground(Theme.textMuted());
-        folderSection.add(folderTitle, BorderLayout.NORTH);
+        folderTitleLabel = new JLabel("  THƯ MỤC HỘP THƯ");
+        folderTitleLabel.setFont(Theme.fontTiny().deriveFont(Font.BOLD));
+        folderTitleLabel.setForeground(Theme.textMuted());
+        folderSection.add(folderTitleLabel, BorderLayout.NORTH);
 
         folderListModel = new DefaultListModel<>();
         folderList = new JList<>(folderListModel);
@@ -388,11 +395,10 @@ public class MainFrame extends JFrame {
         folderList.setBackground(Theme.bgSurface());
         folderList.setCellRenderer(new FolderCellRenderer());
         folderList.addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting() && !mockupMode) {
+            if (!e.getValueIsAdjusting() && !mockupMode && !suppressFolderSelection) {
                 MailFolderDto f = folderList.getSelectedValue();
                 if (f != null && (selectedFolder == null || !f.name().equals(selectedFolder.name()))) {
-                    resetMailboxDetail();
-                    currentUidValidity = 0;
+                    invalidateMailboxSelection();
                     selectedFolder = f;
                     loadMails(0, false);
                 }
@@ -582,6 +588,16 @@ public class MainFrame extends JFrame {
             }
             @Override public void mousePressed(MouseEvent e) { popup(e); }
             @Override public void mouseReleased(MouseEvent e) { popup(e); }
+            @Override public void mouseClicked(MouseEvent e) {
+                // Refresh can restore a selected UID without opening (and marking seen) automatically.
+                if (SwingUtilities.isLeftMouseButton(e) && mailboxReady && !mockupMode
+                        && !detailLoading && currentDetail == null && mailList.getSelectedIndices().length == 1) {
+                    int index = mailList.locationToIndex(e.getPoint());
+                    Rectangle bounds = index < 0 ? null : mailList.getCellBounds(index, index);
+                    if (bounds != null && bounds.contains(e.getPoint()) && mailList.isSelectedIndex(index))
+                        loadMailDetail(mailList.getSelectedValue(), false);
+                }
+            }
         });
 
         JScrollPane mailScroll = new JScrollPane(mailList);
@@ -1161,11 +1177,20 @@ public class MainFrame extends JFrame {
                 try {
                     PublicConfigDto config = get();
                     if (config == null) throw new IllegalStateException("Missing public config");
+                    configFailures = 0;
                     serverBadgeLabel.setText("Đã kết nối: " + apiClient.getBaseUrl());
                     applyPublicConfig(config);
+                    rescheduleConfigRefresh(15000);
                 } catch (Exception ignored) {
-                    serverBadgeLabel.setText("Mất kết nối: " + apiClient.getBaseUrl());
-                    applyPublicConfig(null);
+                    configFailures = Math.min(3, configFailures + 1);
+                    if (configFailures < 3) {
+                        serverBadgeLabel.setText("Đang kết nối lại (" + configFailures + "/3): " + apiClient.getBaseUrl());
+                        rescheduleConfigRefresh(2000);
+                    } else {
+                        serverBadgeLabel.setText("Mất kết nối: " + apiClient.getBaseUrl());
+                        applyPublicConfig(null);
+                        rescheduleConfigRefresh(15000);
+                    }
                 }
             }
         }.execute();
@@ -1174,6 +1199,14 @@ public class MainFrame extends JFrame {
     private void startConfigRefresh() {
         configTimer = new javax.swing.Timer(15000, e -> loadPublicConfig());
         configTimer.start();
+    }
+
+    private void rescheduleConfigRefresh(int delayMs) {
+        if (!closing && configTimer != null) {
+            configTimer.setInitialDelay(delayMs);
+            configTimer.setDelay(delayMs);
+            configTimer.restart();
+        }
     }
 
     private boolean sendEnabled() {
@@ -1217,6 +1250,7 @@ public class MainFrame extends JFrame {
 
     private void resetMailboxDetail() {
         workerCoordinator.beginDetailLoad();
+        detailLoading = false;
         currentDetail = null;
         detailCardLayout.show(detailCardPanel, "EMPTY_DETAIL");
     }
@@ -1230,6 +1264,10 @@ public class MainFrame extends JFrame {
         mailList.clearSelection();
         mailListModel.clear();
         loadedUids.clear();
+        mailList.setEnabled(false);
+        currentPage = 0;
+        totalMails = 0;
+        hasMoreMails = false;
         previousPageBtn.setEnabled(false);
         nextPageBtn.setEnabled(false);
         loadMoreBtn.setEnabled(false);
@@ -1325,19 +1363,27 @@ public class MainFrame extends JFrame {
                     displayGmailAccounts(accounts);
                     setStatus("Đã tải " + currentGmailAccounts.size() + " tài khoản Gmail.");
                     if (!currentGmailAccounts.isEmpty()) {
-                        if (target == null || selectedFolder == null || currentGmailAccounts.stream().noneMatch(a -> a.id().equals(target.id()))) {
-                            selectGmailAccount(currentGmailAccounts.stream()
-                                    .filter(a -> target != null && a.id().equals(target.id()))
-                                    .findFirst().orElse(currentGmailAccounts.get(0)));
+                        GmailAccountDto latest = currentGmailAccounts.stream()
+                                .filter(a -> target != null && Objects.equals(a.id(), target.id()))
+                                .findFirst().orElse(currentGmailAccounts.get(0));
+                        if (blockedAccount != null && !accountMailboxChanged(blockedAccount, latest)
+                                && !latest.requiresReauthBeforeMail()) {
+                            // The permission/revision error is definitive. Do not loop retrying
+                            // the same account record; a new revision or explicit refresh can recover.
+                            selectedAccount = latest;
+                            renderAccountCards();
+                        } else if (selectedFolder == null || accountMailboxChanged(target, latest)) {
+                            selectGmailAccount(latest);
                         } else {
                             // Cập nhật bản ghi mới nhất của tài khoản đang chọn
-                            currentGmailAccounts.stream().filter(a -> a.id().equals(target.id())).findFirst()
-                                    .ifPresent(a -> selectedAccount = a);
+                            selectedAccount = latest;
                             renderAccountCards();
                         }
                     } else {
                         workerCoordinator.cancelAll();
                         foldersLoading = false;
+                        foldersNeedReload = false;
+                        blockedAccount = null;
                         invalidateMailboxSelection();
                         selectedAccount = null;
                         selectedFolder = null;
@@ -1362,6 +1408,17 @@ public class MainFrame extends JFrame {
             selectedAccount = currentGmailAccounts.get(0);
         }
         renderAccountCards();
+    }
+
+    private static boolean accountMailboxChanged(GmailAccountDto previous, GmailAccountDto next) {
+        return previous == null || !Objects.equals(previous.id(), next.id())
+                || !Objects.equals(previous.email(), next.email())
+                || !Objects.equals(previous.emailKey(), next.emailKey())
+                || !Objects.equals(previous.updatedAt(), next.updatedAt())
+                || !Objects.equals(previous.status(), next.status())
+                || !Objects.equals(previous.effectivePreferredMethod(), next.effectivePreferredMethod())
+                || !Objects.equals(previous.effectiveActiveMethod(), next.effectiveActiveMethod())
+                || previous.hasOAuth() != next.hasOAuth() || previous.hasAppPassword() != next.hasAppPassword();
     }
 
     private void renderAccountCards() {
@@ -1484,10 +1541,15 @@ public class MainFrame extends JFrame {
 
     private void selectGmailAccount(GmailAccountDto acc) {
         if (closing) return;
+        blockedAccount = null;
         workerCoordinator.cancelAll();
         foldersLoading = false;
+        foldersNeedReload = false;
         invalidateMailboxSelection();
         folderListModel.clear();
+        currentFolders = List.of();
+        folderTitleLabel.setText("  THƯ MỤC HỘP THƯ");
+        folderList.setToolTipText(null);
         this.selectedAccount = acc;
         this.selectedFolder = null;
         this.currentDetail = null;
@@ -1539,54 +1601,87 @@ public class MainFrame extends JFrame {
     }
 
     private void loadFolders() {
-        if (closing || selectedAccount == null) return;
+        if (closing || selectedAccount == null || blockedAccount != null) return;
+        if (selectedAccount.requiresReauthBeforeMail()) return;
+        if (selectedFolder == null) {
+            // INBOX has a canonical API name. Counts and discovery are independent of its list.
+            selectedFolder = new MailFolderDto("INBOX", "INBOX", "Hộp thư đến", "INBOX", -1, -1);
+            suppressFolderSelection = true;
+            try {
+                folderListModel.clear();
+                folderListModel.addElement(selectedFolder);
+                folderList.setSelectedIndex(0);
+            } finally {
+                suppressFolderSelection = false;
+            }
+        }
+        loadMails(0, false);
         foldersLoading = true;
-        invalidateMailboxSelection();
-        folderList.setEnabled(false);
+        folderList.setEnabled(true);
         final Long gid = selectedAccount.id();
+        final SessionStore session = SessionStore.getInstance();
+        final long sessionGeneration = session.getGeneration();
         final long gen = workerCoordinator.beginFoldersLoad(null);
-        listCardLayout.show(listCardPanel, "LOADING");
-        setStatus("Đang tải danh sách thư mục cho " + selectedAccount.email() + "...");
+        folderTitleLabel.setText("  THƯ MỤC · ĐANG TẢI");
+        folderList.setToolTipText("Đang cập nhật danh sách thư mục...");
 
         SwingWorker<List<MailFolderDto>, Void> worker = new SwingWorker<>() {
             @Override protected List<MailFolderDto> doInBackground() throws Exception {
-                return apiClient.getMailFolders(gid);
+                return apiClient.getMailFolders(gid, () -> !closing && !isCancelled()
+                        && sessionGeneration == session.getGeneration() && workerCoordinator.isFoldersCurrent(gen));
             }
             @Override protected void done() {
-                if (isCancelled() || !workerCoordinator.isFoldersCurrent(gen)) return;
+                if (closing || isCancelled() || sessionGeneration != session.getGeneration()
+                        || !workerCoordinator.isFoldersCurrent(gen) || selectedAccount == null
+                        || !Objects.equals(gid, selectedAccount.id())) return;
                 foldersLoading = false;
                 folderList.setEnabled(true);
                 try {
-                    currentFolders = get();
-                    folderListModel.clear();
+                    List<MailFolderDto> folders = get();
+                    if (folders == null || folders.stream().anyMatch(f -> f == null || f.name() == null || f.name().isBlank()))
+                        throw new java.io.IOException("Danh sách thư mục không hợp lệ.");
+                    currentFolders = folders;
+                    foldersNeedReload = false;
+                    folderTitleLabel.setText("  THƯ MỤC HỘP THƯ");
+                    folderList.setToolTipText(null);
                     MailFolderDto inbox = null;
-                    for (MailFolderDto f : currentFolders) {
-                        folderListModel.addElement(f);
-                        if ("INBOX".equalsIgnoreCase(f.type()) || "INBOX".equalsIgnoreCase(f.name())) {
-                            inbox = f;
+                    suppressFolderSelection = true;
+                    try {
+                        folderListModel.clear();
+                        for (MailFolderDto f : currentFolders) {
+                            folderListModel.addElement(f);
+                            if ("INBOX".equalsIgnoreCase(f.type()) || "INBOX".equalsIgnoreCase(f.name())) {
+                                inbox = f;
+                            }
                         }
-                    }
-                    MailFolderDto toSelect = (selectedFolder != null)
-                            ? currentFolders.stream().filter(f -> f.name().equals(selectedFolder.name())).findFirst().orElse(inbox)
-                            : inbox;
-                    if (toSelect == null && !currentFolders.isEmpty()) {
-                        toSelect = currentFolders.get(0);
-                    }
-                    if (toSelect != null) {
-                        selectedFolder = toSelect;
-                        folderList.setSelectedValue(toSelect, true);
-                        loadMails(0, false);
-                    } else {
-                        selectedFolder = null;
-                        showEmptyListState("Không có thư mục", "Hộp thư chưa có thư mục để hiển thị.", "Làm mới");
+                        MailFolderDto toSelect = (selectedFolder != null)
+                                ? currentFolders.stream().filter(f -> f.name().equals(selectedFolder.name())).findFirst().orElse(inbox)
+                                : inbox;
+                        if (toSelect == null && !currentFolders.isEmpty()) {
+                            toSelect = currentFolders.get(0);
+                        }
+                        if (toSelect != null) {
+                            boolean changed = selectedFolder == null || !Objects.equals(selectedFolder.name(), toSelect.name());
+                            if (changed) invalidateMailboxSelection();
+                            selectedFolder = toSelect;
+                            folderList.setSelectedValue(toSelect, true);
+                            if (changed) loadMails(0, false);
+                        } else {
+                            invalidateMailboxSelection();
+                            selectedFolder = null;
+                            showEmptyListState("Không có thư mục", "Hộp thư chưa có thư mục để hiển thị.", "Làm mới");
+                        }
+                    } finally {
+                        suppressFolderSelection = false;
                     }
                 } catch (Exception ex) {
                     if (!isCancelled()) {
-                        selectedFolder = null;
-                        currentFolders = List.of();
-                        folderListModel.clear();
-                        handleCommonError(ex, "Không tải được danh sách thư mục");
-                        showEmptyListState("Không thể tải thư mục", extractMsg(ex), "Thử lại");
+                        foldersNeedReload = true;
+                        folderTitleLabel.setText("  THƯ MỤC · THỬ LẠI");
+                        folderList.setToolTipText("Không thể cập nhật thư mục. Bấm Làm mới để thử lại.");
+                        // Folder metadata is independent: don't replace the list's successful
+                        // or in-flight status on transient failure. Account/auth errors still revoke it.
+                        if (!isRetainableMailboxError(ex)) handleCommonError(ex, "Không tải được danh sách thư mục");
                     }
                 }
             }
@@ -1596,7 +1691,8 @@ public class MainFrame extends JFrame {
     }
 
     private void loadMails(int page, boolean append) {
-        if (closing || foldersLoading || selectedAccount == null || selectedFolder == null) return;
+        if (closing || selectedAccount == null || selectedFolder == null || blockedAccount != null
+                || selectedAccount.requiresReauthBeforeMail()) return;
         int size = effectivePageSize();
         var criteria = new MailboxViewModel.SearchCriteria(searchField.getText(),
                 unreadFilterBtn.isSelected(), attachFilterBtn.isSelected());
@@ -1608,6 +1704,22 @@ public class MainFrame extends JFrame {
     }
 
     private void loadMailsAtSize(int page, boolean append, int size, MailboxViewModel.SearchCriteria criteria) {
+        final boolean retain = !mailListModel.isEmpty() && currentUidValidity > 0
+                && activePageSize == size && criteria.equals(activeSearchCriteria);
+        final long retainedValidity = retain ? currentUidValidity : 0;
+        final Set<Long> selectedUids = new HashSet<>();
+        if (retain) {
+            for (MailSummaryDto item : mailList.getSelectedValuesList()) selectedUids.add(item.uid());
+            mailboxGeneration++;
+            mailboxReady = false;
+            mailList.setEnabled(false);
+            resetMailboxDetail();
+            mailCountLabel.setText("Đang cập nhật · " + mailListModel.size() + " thư đã tải");
+            listCardLayout.show(listCardPanel, "LIST");
+        } else {
+            invalidateMailboxSelection();
+            listCardLayout.show(listCardPanel, "LOADING");
+        }
         activePageSize = size;
         activeSearchCriteria = criteria;
         final Long gid = selectedAccount.id();
@@ -1615,15 +1727,12 @@ public class MainFrame extends JFrame {
         final String query = criteria.query();
         final Boolean unreadOnly = criteria.unreadOnly() ? Boolean.TRUE : null;
         final Boolean hasAttachOnly = criteria.hasAttachment() ? Boolean.TRUE : null;
-        if (!append) {
-            invalidateMailboxSelection();
-            listCardLayout.show(listCardPanel, "LOADING");
-        } else {
-            loadMoreBtn.setEnabled(false);
-            loadMoreBtn.setText("Đang tải...");
-        }
+        if (append) loadMoreBtn.setText("Đang tải...");
+        else loadMoreBtn.setText("Tải thêm...");
         final long gen = workerCoordinator.beginMailsLoad();
-        if (!append) mailboxReady = false;
+        final long selectionGeneration = mailboxGeneration;
+        final SessionStore session = SessionStore.getInstance();
+        final long sessionGeneration = session.getGeneration();
         previousPageBtn.setEnabled(false);
         nextPageBtn.setEnabled(false);
         loadMoreBtn.setEnabled(false);
@@ -1631,40 +1740,64 @@ public class MainFrame extends JFrame {
 
         SwingWorker<MailListResponse, Void> worker = new SwingWorker<>() {
             @Override protected MailListResponse doInBackground() throws Exception {
-                return apiClient.getMails(gid, folderName, page, size, query, unreadOnly, hasAttachOnly, null, null);
+                return apiClient.getMails(gid, folderName, page, size, query, unreadOnly, hasAttachOnly, null, null,
+                        () -> !closing && !isCancelled() && sessionGeneration == session.getGeneration()
+                                && selectionGeneration == mailboxGeneration && workerCoordinator.isMailsCurrent(gen));
             }
             @Override protected void done() {
-                if (isCancelled() || !workerCoordinator.isMailsCurrent(gen)) return;
-                loadMoreBtn.setEnabled(true);
+                if (closing || isCancelled() || sessionGeneration != session.getGeneration()
+                        || selectionGeneration != mailboxGeneration || !workerCoordinator.isMailsCurrent(gen)
+                        || selectedAccount == null || !Objects.equals(gid, selectedAccount.id())
+                        || selectedFolder == null || !Objects.equals(folderName, selectedFolder.name())) return;
                 loadMoreBtn.setText("Tải thêm...");
                 try {
                     MailListResponse resp = get();
+                    if (resp == null || resp.uidValidity() <= 0)
+                        throw new java.io.IOException("Máy chủ chưa xác nhận UIDVALIDITY của hộp thư.");
+                    // A known epoch change must discard old rows even if the new payload is malformed.
+                    if (MailboxViewModel.shouldReloadFromFirstPage(currentUidValidity, resp, append)) {
+                        invalidateMailboxSelection();
+                        loadMails(0, false);
+                        return;
+                    }
+                    if (retainedValidity != 0 && retainedValidity != resp.uidValidity()) {
+                        currentUidValidity = 0;
+                        mailList.clearSelection();
+                        mailListModel.clear();
+                        loadedUids.clear();
+                    }
+                    if (resp.items() != null && resp.items().stream().anyMatch(item -> item == null
+                            || item.uid() <= 0 || item.uidValidity() != resp.uidValidity()))
+                        throw new java.io.IOException("Danh sách thư không khớp UIDVALIDITY của hộp thư.");
                     if (page > 0 && resp.total() > 0 && (resp.items() == null || resp.items().isEmpty())
                             && (long) page * size >= resp.total()) {
                         loadMails((int) ((resp.total() - 1) / size), false);
                         return;
                     }
-                    // Nếu hộp thư đổi UIDVALIDITY giữa lúc tải thêm -> đồng bộ lại từ trang 0
-                    if (MailboxViewModel.shouldReloadFromFirstPage(currentUidValidity, resp, append)) {
-                        loadMails(0, false);
-                        return;
-                    }
                     currentPage = resp.page();
                     totalMails = resp.total();
                     hasMoreMails = resp.hasMore();
-                    if (resp.uidValidity() != 0) {
-                        currentUidValidity = resp.uidValidity();
+                    currentUidValidity = resp.uidValidity();
+                    suppressDetailSelection = true;
+                    try {
+                        if (!append) {
+                            loadedUids.clear();
+                            mailListModel.clear();
+                        }
+                        // Only append unseen UIDs; never combine two UIDVALIDITY epochs.
+                        for (MailSummaryDto item : MailboxViewModel.selectNewItems(loadedUids, resp)) {
+                            mailListModel.addElement(item);
+                        }
+                        if (!append && retainedValidity == currentUidValidity) {
+                            for (int i = 0; i < mailListModel.size(); i++) {
+                                if (selectedUids.contains(mailListModel.get(i).uid())) mailList.addSelectionInterval(i, i);
+                            }
+                        }
+                    } finally {
+                        suppressDetailSelection = false;
                     }
-                    mailboxReady = currentUidValidity > 0;
-
-                    if (!append) {
-                        loadedUids.clear();
-                        mailListModel.clear();
-                    }
-                    // Chỉ thêm thư chưa có: O(số thư mới) thay vì O(toàn bộ danh sách) mỗi lần tải thêm
-                    for (MailSummaryDto item : MailboxViewModel.selectNewItems(loadedUids, resp)) {
-                        mailListModel.addElement(item);
-                    }
+                    mailboxReady = true;
+                    mailList.setEnabled(true);
 
                     if (mailListModel.isEmpty()) {
                         showEmptyListState("Không có thư nào",
@@ -1677,14 +1810,25 @@ public class MainFrame extends JFrame {
                     long totalPages = Math.max(1L, (totalMails + size - 1) / size);
                     mailCountLabel.setText("Trang " + (currentPage + 1) + "/" + totalPages + " · " + totalMails + " thư");
                     loadMoreBtn.setVisible(hasMoreMails);
+                    loadMoreBtn.setEnabled(hasMoreMails);
                     previousPageBtn.setEnabled(currentPage > 0);
                     nextPageBtn.setEnabled(hasMoreMails);
                     setStatus("Đã tải " + mailListModel.size() + " / " + totalMails + " thư (" + selectedFolder.displayName() + ").");
                 } catch (Exception ex) {
                     if (!isCancelled()) {
-                        invalidateMailboxSelection();
-                        handleCommonError(ex, "Không tải được danh sách thư");
-                        showEmptyListState("Không thể tải danh sách thư", extractMsg(ex), "Thử lại");
+                        if (retain && currentUidValidity == retainedValidity && !mailListModel.isEmpty()
+                                && isRetainableMailboxError(ex)) {
+                            // Keep only the already displayed rows from this exact mailbox/criteria.
+                            // All identity-sensitive actions stay disabled until a successful refresh.
+                            mailCountLabel.setText("Dữ liệu cũ · " + mailListModel.size() + " thư · Cần làm mới");
+                            listCardLayout.show(listCardPanel, "LIST");
+                            setStatus("Không cập nhật được thư: " + extractMsg(ex) + ". Bấm Làm mới để thử lại.");
+                        } else {
+                            invalidateMailboxSelection();
+                            handleCommonError(ex, "Không tải được danh sách thư");
+                            if (!closing && !isDefinitiveMailboxAccountError(ex))
+                                showEmptyListState("Không thể tải danh sách thư", extractMsg(ex), "Thử lại");
+                        }
                     }
                 }
             }
@@ -1693,12 +1837,23 @@ public class MainFrame extends JFrame {
         worker.execute();
     }
 
+    private boolean isRetainableMailboxError(Exception ex) {
+        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+        if (cause instanceof ApiException apiEx) {
+            int status = apiEx.getStatusCode();
+            return (status == 502 || status == 503 || status == 504)
+                    && !"MAINTENANCE_MODE".equalsIgnoreCase(apiEx.getCode());
+        }
+        return cause instanceof java.io.IOException;
+    }
+
     private void loadMailDetail(MailSummaryDto summary, boolean loadRemote) {
         if (!mailboxReady || selectedAccount == null || selectedFolder == null || summary == null
                 || summary.uidValidity() != currentUidValidity) return;
         final Long gid = selectedAccount.id();
         final String folderName = selectedFolder.name();
         final long gen = workerCoordinator.beginDetailLoad();
+        detailLoading = true;
         currentDetail = null;
         detailCardLayout.show(detailCardPanel, "LOADING_DETAIL");
         setStatus("Đang tải thư #" + summary.uid() + "...");
@@ -1709,6 +1864,7 @@ public class MainFrame extends JFrame {
             }
             @Override protected void done() {
                 if (isCancelled() || !workerCoordinator.isDetailCurrent(gen)) return;
+                detailLoading = false;
                 try {
                     MailDetailResponse detail = get();
                     if (!isCurrentMailbox(gid, folderName, summary.uidValidity())) return;
@@ -1723,6 +1879,7 @@ public class MainFrame extends JFrame {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     if (cause instanceof ApiException apiEx && "UID_VALIDITY_CHANGED".equalsIgnoreCase(apiEx.getCode())) {
                         setStatus("Hộp thư đã thay đổi cấu trúc — đang tự động đồng bộ lại...");
+                        invalidateMailboxSelection();
                         loadMails(0, false);
                         return;
                     }
@@ -2019,6 +2176,7 @@ public class MainFrame extends JFrame {
 
     private void openComposeDialog(MailDetailResponse original, String mode) {
         if (closing) return;
+        if (mode != null && (!mailboxReady || original == null)) return;
         if (!sendEnabled()) {
             JOptionPane.showMessageDialog(this, "Tính năng gửi thư bị tắt bởi Admin hoặc chưa tải được cấu hình.",
                     "Không thể soạn thư", JOptionPane.WARNING_MESSAGE);
@@ -2118,6 +2276,7 @@ public class MainFrame extends JFrame {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     if (cause instanceof ApiException apiEx && "UID_VALIDITY_CHANGED".equalsIgnoreCase(apiEx.getCode())) {
                         setStatus("Hộp thư đã thay đổi cấu trúc — đang tự động đồng bộ lại...");
+                        invalidateMailboxSelection();
                         loadMails(0, false);
                         return;
                     }
@@ -2609,9 +2768,10 @@ public class MainFrame extends JFrame {
     private void refreshCurrentMailbox() {
         loadPublicConfig();
         loadUserInfo();
-        if (selectedAccount == null) {
+        if (selectedAccount == null || blockedAccount != null) {
+            blockedAccount = null;
             loadGmailAccounts();
-        } else if (selectedFolder == null) {
+        } else if (selectedFolder == null || (foldersNeedReload && !foldersLoading)) {
             if (!foldersLoading) loadFolders();
         } else {
             // Refresh chỉ cần tải lại danh sách thư. Gọi loadFolders() ở đây từng gây
@@ -2629,6 +2789,7 @@ public class MainFrame extends JFrame {
 
     private void returnToLogin() {
         cancelAllBackgroundTasks();
+        forgetRememberedSession();
         SessionStore.getInstance().clearSession();
         apiClient.clearAccessToken();
         new LoginFrame(apiClient.newUnauthenticatedClient()).setVisible(true);
@@ -2638,12 +2799,21 @@ public class MainFrame extends JFrame {
     private void handleSessionExpired() {
         if (closing) return;
         cancelAllBackgroundTasks();
+        forgetRememberedSession();
         SessionStore.getInstance().clearSession();
         apiClient.clearAccessToken();
         JOptionPane.showMessageDialog(this, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
                 "Hết phiên đăng nhập", JOptionPane.WARNING_MESSAGE);
         new LoginFrame(apiClient.newUnauthenticatedClient()).setVisible(true);
         dispose();
+    }
+
+    private void forgetRememberedSession() {
+        if (!RememberedSessionStore.getInstance().forget()) {
+            JOptionPane.showMessageDialog(this,
+                    "Không thể xóa phiên đã lưu trên thiết bị. Vui lòng kiểm tra quyền truy cập thư mục cấu hình.",
+                    "Lưu phiên đăng nhập", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     private void handleCommonError(Exception ex, String fallbackTitle) {
@@ -2667,18 +2837,35 @@ public class MainFrame extends JFrame {
                 promptForcedPasswordChange();
                 return;
             }
-            if ("GMAIL_NEEDS_REAUTH".equalsIgnoreCase(apiEx.getCode())) {
-                setStatus("Tài khoản cần cấp lại quyền truy cập Gmail.");
-                loadGmailAccounts();
-                return;
-            }
-            if ("GMAIL_ACCOUNT_CHANGED".equalsIgnoreCase(apiEx.getCode())) {
-                setStatus("Liên kết Gmail đã thay đổi. Đang tải lại thông tin; không tự gửi lại thao tác.");
-                loadGmailAccounts();
+            if (isDefinitiveMailboxAccountError(ex)) {
+                boolean firstFailure = blockedAccount == null;
+                blockedAccount = selectedAccount;
+                workerCoordinator.cancelAll();
+                foldersLoading = false;
+                foldersNeedReload = false;
+                invalidateMailboxSelection();
+                selectedFolder = null;
+                currentFolders = List.of();
+                folderListModel.clear();
+                folderTitleLabel.setText("  THƯ MỤC HỘP THƯ");
+                folderList.setToolTipText(null);
+                showEmptyListState("Không thể truy cập hộp thư", extractMsg(ex), "Thử lại");
+                setStatus(fallbackTitle + ": " + extractMsg(ex));
+                if (firstFailure && selectedAccount != null) loadGmailAccounts();
                 return;
             }
         }
         setStatus(fallbackTitle + ": " + extractMsg(ex));
+    }
+
+    private static boolean isDefinitiveMailboxAccountError(Exception ex) {
+        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+        if (!(cause instanceof ApiException apiEx)) return false;
+        String code = apiEx.getCode();
+        return "GMAIL_NEEDS_REAUTH".equalsIgnoreCase(code) || "GMAIL_ACCOUNT_CHANGED".equalsIgnoreCase(code)
+                || "GMAIL_NOT_OWNED".equalsIgnoreCase(code)
+                || (apiEx.getStatusCode() == 403 && !"PASSWORD_CHANGE_REQUIRED".equalsIgnoreCase(code)
+                && !"MAINTENANCE_MODE".equalsIgnoreCase(code));
     }
 
     private void showEmptyListState(String title, String sub, String ctaText) {

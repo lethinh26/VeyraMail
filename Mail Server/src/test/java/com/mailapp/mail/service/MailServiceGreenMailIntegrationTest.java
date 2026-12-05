@@ -59,6 +59,12 @@ class MailServiceGreenMailIntegrationTest {
     private User userBob;
     private GmailAccount aliceGmail;
 
+    private static Session fixtureSession() {
+        Properties properties = new Properties();
+        properties.setProperty("mail.from", "fixture@test.local");
+        return Session.getInstance(properties);
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         greenMail.purgeEmailFromAllMailboxes();
@@ -113,7 +119,7 @@ class MailServiceGreenMailIntegrationTest {
 
     @Test
     void previewDoesNotMarkUnreadMailSeenButDefaultDetailDoes() throws Exception {
-        MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
+        MimeMessage message = new MimeMessage(fixtureSession());
         message.setFrom(new InternetAddress("sender@test.local"));
         message.setRecipient(Message.RecipientType.TO, new InternetAddress("alice@test.local"));
         message.setSubject("Preview unread");
@@ -153,7 +159,7 @@ class MailServiceGreenMailIntegrationTest {
     void testReadComplexMaliciousMailAndDownloadAttachment() throws Exception {
         byte[] attachBytes = "Nội dung tệp báo cáo đồ án PTIT 2026!".getBytes(StandardCharsets.UTF_8);
 
-        Session session = Session.getInstance(new Properties());
+        Session session = fixtureSession();
         MimeMessage msg = new MimeMessage(session);
         msg.setFrom(new InternetAddress("sender@ptit.edu.vn", "Phòng Đào Tạo", "UTF-8"));
         msg.setRecipient(Message.RecipientType.TO, new InternetAddress("alice@test.local"));
@@ -639,7 +645,7 @@ class MailServiceGreenMailIntegrationTest {
         }
 
         // Gửi 1 thư vào INBOX
-        Session session = Session.getInstance(new Properties());
+        Session session = fixtureSession();
         MimeMessage msg = new MimeMessage(session);
         msg.setFrom(new InternetAddress("sender@test.local"));
         msg.setRecipient(Message.RecipientType.TO, new InternetAddress("alice@test.local"));
