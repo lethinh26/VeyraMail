@@ -2,7 +2,7 @@
 
 # Veyra Mail — Hệ Thống Quản Lý Thư Điện Tử Bảo Mật
 
-Đồ án môn **Lập trình Mạng — PTIT** | Kiến trúc Client–Server bảo mật **TLS 2 lớp** (`Mail Client` ↔ `Mail Server` qua **HTTPS TLS 1.3 :8443**, `Mail Server` ↔ `Gmail` qua **IMAPS :993** & **SMTP STARTTLS :587**).
+Đồ án môn **Lập trình Mạng — PTIT** | Kiến trúc Client–Server bảo mật qua HTTPS và TLS (`Mail Client` ↔ `Mail Server`: **HTTPS :8443 khi chạy local**, **HTTPS :443 qua Cloudflare Tunnel trên production**; `Mail Server` ↔ `Gmail`: **IMAPS :993** & **SMTP STARTTLS :587**).
 
 > **Nguyên tắc kiến trúc cốt lõi:**
 > - **Giữ nguyên IMAP/SMTP cho cả OAuth2 và App Password:** Google OAuth2 dùng `SASL XOAUTH2` qua IMAPS/SMTP, **không** chuyển sang Gmail REST API.
@@ -12,6 +12,12 @@
 ---
 
 ## 1. Công nghệ & Kiến trúc
+
+[![Sơ đồ kiến trúc VeyraMail — luồng HTTPS, IMAP, SMTP và OAuth2](architechture/docs/kien-truc-tong-the.gif)](architechture/docs/kien-truc-tong-the.gif)
+
+*Luồng production: Mail Client gọi Cloudflare Edge qua HTTPS :443. Cloudflared trên VPS chủ động mở tunnel HTTP/2 qua TCP :7844 và chuyển tiếp yêu cầu tới HTTPS 127.0.0.1:8443 (Mail Server trong Docker). Backend truy cập MySQL nội bộ và xử lý thư trực tiếp qua IMAPS/SMTP. Trình duyệt thực hiện cấp quyền Google OAuth2; Gmail REST chỉ dùng xác minh profile, không dùng để đọc/gửi thư.*
+
+[Sơ đồ SVG](architechture/docs/kien-truc-tong-the.svg) · [Script tạo sơ đồ](architechture/docs/generate_architecture.py)
 
 | Thành phần | Công nghệ chính |
 | :--- | :--- |
