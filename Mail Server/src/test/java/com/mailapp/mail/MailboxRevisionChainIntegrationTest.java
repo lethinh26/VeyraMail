@@ -5,6 +5,10 @@ import com.icegreen.greenmail.util.ServerSetup;
 import com.mailapp.config.GoogleOAuthConfig;
 import com.mailapp.exception.GmailAccountChangedException;
 import com.mailapp.mail.config.MailConnectionProperties;
+import com.mailapp.mail.folder.GmailFolderResolver;
+import com.mailapp.mail.service.HtmlSanitizerService;
+import com.mailapp.mail.service.MailHeaderAndRateGuard;
+import com.mailapp.mail.service.MailServiceImpl;
 import com.mailapp.model.*;
 import com.mailapp.oauth2.OAuth2ServiceImpl;
 import com.mailapp.oauth2.OAuth2StateStore;
@@ -25,6 +29,10 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -118,6 +126,57 @@ class MailboxRevisionChainIntegrationTest {
             assertNotNull(load().getLastVerifiedAt());
             assertThrows(GmailAccountChangedException.class, () -> service.getFreshAccessToken(first));
             assertEquals(1, provider.getRequestCount());
+        }
+    }
+
+    @Test
+    void simultaneousInboxAndFolderReadsRecoverAfterNonRotatingOAuthRefresh() throws Exception {
+        try (MockWebServer provider = new MockWebServer();
+             var workers = Executors.newFixedThreadPool(2)) {
+            provider.start(java.net.InetAddress.getLoopbackAddress(), 0);
+            var oauth = oauth(provider, mock(AuditLogService.class));
+            provider.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                    .setBody("{\"access_token\":\"fixture-access\",\"expires_in\":3600}"));
+            var initial = load();
+            long before = initial.getRevision();
+            var factory = mock(MailConnectionFactory.class);
+            var store = mock(jakarta.mail.Store.class);
+            var root = mock(jakarta.mail.Folder.class);
+            var inbox = mock(org.eclipse.angus.mail.imap.IMAPFolder.class);
+            when(store.getDefaultFolder()).thenReturn(root);
+            when(root.list("*")).thenReturn(new jakarta.mail.Folder[0]);
+            when(store.getFolder("INBOX")).thenReturn(inbox);
+            when(inbox.exists()).thenReturn(true);
+            when(inbox.getUIDValidity()).thenReturn(1L);
+            when(inbox.getMessages()).thenReturn(new jakarta.mail.Message[0]);
+            var bothLoaded = new CyclicBarrier(2);
+            var attempts = new AtomicInteger();
+            when(factory.openImap(any(GmailAccount.class))).thenAnswer(invocation -> {
+                GmailAccount snapshot = invocation.getArgument(0);
+                if (attempts.incrementAndGet() <= 2) {
+                    assertEquals(before, snapshot.getRevision());
+                    bothLoaded.await(5, TimeUnit.SECONDS);
+                }
+                // The genuine OAuth service and DB revision guard reject one
+                // detached snapshot after the other commits its token refresh.
+                oauth.getFreshAccessToken(snapshot);
+                return new ImapConnection(store, "fixture");
+            });
+            var settings = mock(SystemSettingService.class);
+            var service = new MailServiceImpl(accounts, factory, new GmailFolderResolver(), settings,
+                    mock(AuditLogService.class), new HtmlSanitizerService(), new MailHeaderAndRateGuard(30, 15));
+            var list = workers.submit(() -> service.listMails(owner, mailboxId, "INBOX", 0, 20,
+                    null, null, null, null, null));
+            var folders = workers.submit(() -> service.listFolders(owner, mailboxId));
+            assertEquals(0, list.get(15, TimeUnit.SECONDS).total());
+            assertTrue(folders.get(15, TimeUnit.SECONDS).isEmpty());
+            assertEquals(3, attempts.get(), "Only the stale reader opens again");
+            assertEquals(1, provider.getRequestCount(), "Only one refresh grant request");
+            var current = load();
+            assertEquals(before + 1, current.getRevision());
+            assertEquals(initial.getRefreshTokenEncrypted(), current.getRefreshTokenEncrypted());
+            assertTrue(service.listFolders(owner, mailboxId).isEmpty());
+            assertEquals(3, attempts.get(), "Folder counts belong to the revision actually opened");
         }
     }
 

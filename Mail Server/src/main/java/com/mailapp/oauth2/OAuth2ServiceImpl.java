@@ -938,164 +938,132 @@ public class OAuth2ServiceImpl implements OAuth2Service {
     private String renderHtmlResult(boolean success, String title, String rawEmail, String message) {
         String safeTitle = escapeHtml(title);
         String safeMessage = escapeHtml(message);
-        String accent = success ? "#34d399" : "#fb7185";
-        String accentBg = success ? "rgba(16, 185, 129, 0.16)" : "rgba(244, 63, 94, 0.16)";
-        String accentBorder = success ? "rgba(52, 211, 153, 0.42)" : "rgba(251, 113, 133, 0.42)";
-        String emailChipHtml = "";
+        String statusClass = success ? "success" : "failure";
+        String statusIcon = success
+                ? "<path d=\"m5 12 4 4L19 6\"/>"
+                : "<path d=\"m7 7 10 10M17 7 7 17\"/>";
+        String accountHtml = "";
         if (rawEmail != null && !rawEmail.isBlank()) {
             String safeMasked = escapeHtml(MailCredentials.maskEmail(rawEmail.trim()));
-            emailChipHtml = "        <div style=\"display:inline-block;margin:0 auto 14px auto;padding:6px 14px;border-radius:999px;"
-                    + "background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.32);font-size:13px;color:#e2e8f0;\">"
-                    + "Email Google trả về: <strong>" + safeMasked + "</strong></div>\n"
-                    + "        <div style=\"font-size:12px;color:#94a3b8;margin-bottom:14px;\">"
-                    + "Kiểm tra lại địa chỉ trên nếu bạn có nhiều tài khoản Google.</div>\n";
+            accountHtml = """
+                    <div class="account">
+                        <p class="account-label">Email Google trả về</p>
+                        <p class="account-value">%s</p>
+                        <p class="account-help">Kiểm tra lại địa chỉ trên nếu bạn có nhiều tài khoản Google.</p>
+                    </div>
+                    """.formatted(safeMasked);
         }
-        String statusSvg = success
-                ? "<svg width=\"32\" height=\"32\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"" + accent + "\" stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"20 6 9 17 4 12\"/></svg>"
-                : "<svg width=\"32\" height=\"32\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"" + accent + "\" stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"/><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"/></svg>";
 
-        return "<!DOCTYPE html>\n" +
-                "<html lang=\"vi\">\n" +
-                "<head>\n" +
-                "    <meta charset=\"UTF-8\">\n" +
-                "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n" +
-                "    <title>" + safeTitle + " — Veyra Mail</title>\n" +
-                "    <style>\n" +
-                "        * { box-sizing: border-box; }\n" +
-                "        body {\n" +
-                "            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;\n" +
-                "            display: flex;\n" +
-                "            justify-content: center;\n" +
-                "            align-items: center;\n" +
-                "            min-height: 100vh;\n" +
-                "            margin: 0;\n" +
-                "            background: radial-gradient(circle at 82% 18%, rgba(244,63,94,0.22), transparent 44%),\n" +
-                "                        radial-gradient(circle at 18% 82%, rgba(34,211,238,0.22), transparent 46%),\n" +
-                "                        linear-gradient(135deg, #090c1f 0%, #16143a 52%, #0a2540 100%);\n" +
-                "            color: #cbd5e1;\n" +
-                "            padding: 20px;\n" +
-                "        }\n" +
-                "        .card {\n" +
-                "            background: rgba(18, 22, 42, 0.82);\n" +
-                "            backdrop-filter: blur(16px);\n" +
-                "            -webkit-backdrop-filter: blur(16px);\n" +
-                "            border: 1px solid rgba(148, 163, 184, 0.22);\n" +
-                "            padding: 40px 44px;\n" +
-                "            border-radius: 20px;\n" +
-                "            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);\n" +
-                "            text-align: center;\n" +
-                "            max-width: 480px;\n" +
-                "            width: 100%;\n" +
-                "        }\n" +
-                "        .brand {\n" +
-                "            display: inline-flex;\n" +
-                "            align-items: center;\n" +
-                "            gap: 11px;\n" +
-                "            margin-bottom: 24px;\n" +
-                "        }\n" +
-                "        .wordmark {\n" +
-                "            font-weight: 800;\n" +
-                "            font-size: 20px;\n" +
-                "            letter-spacing: 0.22em;\n" +
-                "            color: #ffffff;\n" +
-                "        }\n" +
-                "        .tag {\n" +
-                "            font-size: 10px;\n" +
-                "            font-weight: 700;\n" +
-                "            letter-spacing: 0.08em;\n" +
-                "            color: #bae6fd;\n" +
-                "            background: rgba(56, 189, 248, 0.16);\n" +
-                "            border: 1px solid rgba(125, 211, 252, 0.4);\n" +
-                "            padding: 3px 9px;\n" +
-                "            border-radius: 999px;\n" +
-                "        }\n" +
-                "        .status-ring {\n" +
-                "            width: 66px;\n" +
-                "            height: 66px;\n" +
-                "            margin: 0 auto 18px auto;\n" +
-                "            border-radius: 50%;\n" +
-                "            display: flex;\n" +
-                "            align-items: center;\n" +
-                "            justify-content: center;\n" +
-                "            background: " + accentBg + ";\n" +
-                "            border: 1.5px solid " + accentBorder + ";\n" +
-                "        }\n" +
-                "        h2 {\n" +
-                "            color: #f8fafc;\n" +
-                "            margin: 0 0 12px 0;\n" +
-                "            font-size: 24px;\n" +
-                "            font-weight: 700;\n" +
-                "        }\n" +
-                "        p {\n" +
-                "            line-height: 1.65;\n" +
-                "            font-size: 15px;\n" +
-                "            color: #cbd5e1;\n" +
-                "            margin: 0 0 24px 0;\n" +
-                "        }\n" +
-                "        p strong { color: #f8fafc; }\n" +
-                "        .notice {\n" +
-                "            background: rgba(56, 189, 248, 0.12);\n" +
-                "            border: 1px solid rgba(125, 211, 252, 0.28);\n" +
-                "            padding: 13px 18px;\n" +
-                "            border-radius: 12px;\n" +
-                "            font-size: 14px;\n" +
-                "            font-weight: 500;\n" +
-                "            color: #e0f2fe;\n" +
-                "            line-height: 1.5;\n" +
-                "        }\n" +
-                "        .notice strong { color: #7dd3fc; }\n" +
-                "    </style>\n" +
-                "</head>\n" +
-                "<body>\n" +
-                "    <div class=\"card\">\n" +
-                "        <div class=\"brand\">\n" +
-                "            <svg width=\"42\" height=\"42\" viewBox=\"0 0 64 64\" xmlns=\"http://www.w3.org/2000/svg\" aria-label=\"Veyra Logo\">\n" +
-                "                <defs>\n" +
-                "                    <linearGradient id=\"vyBg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n" +
-                "                        <stop offset=\"0%\" stop-color=\"#0e0a24\"/>\n" +
-                "                        <stop offset=\"48%\" stop-color=\"#1e134a\"/>\n" +
-                "                        <stop offset=\"100%\" stop-color=\"#0a304e\"/>\n" +
-                "                    </linearGradient>\n" +
-                "                    <linearGradient id=\"vyCyan\" x1=\"0\" y1=\"0.6\" x2=\"1\" y2=\"0.2\">\n" +
-                "                        <stop offset=\"0%\" stop-color=\"#22d3ee\"/>\n" +
-                "                        <stop offset=\"50%\" stop-color=\"#3b82f6\"/>\n" +
-                "                        <stop offset=\"100%\" stop-color=\"#818cf8\"/>\n" +
-                "                    </linearGradient>\n" +
-                "                    <linearGradient id=\"vyCoral\" x1=\"0\" y1=\"0.5\" x2=\"1\" y2=\"0\">\n" +
-                "                        <stop offset=\"0%\" stop-color=\"#f43f5e\"/>\n" +
-                "                        <stop offset=\"48%\" stop-color=\"#fb7185\"/>\n" +
-                "                        <stop offset=\"85%\" stop-color=\"#fbbf24\"/>\n" +
-                "                        <stop offset=\"100%\" stop-color=\"#fef3c7\"/>\n" +
-                "                    </linearGradient>\n" +
-                "                    <linearGradient id=\"vyPearl\" x1=\"1\" y1=\"0\" x2=\"0\" y2=\"1\">\n" +
-                "                        <stop offset=\"0%\" stop-color=\"#ffffff\"/>\n" +
-                "                        <stop offset=\"60%\" stop-color=\"#f0f9ff\"/>\n" +
-                "                        <stop offset=\"100%\" stop-color=\"#bae6fd\"/>\n" +
-                "                    </linearGradient>\n" +
-                "                    <linearGradient id=\"vyRim\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n" +
-                "                        <stop offset=\"0%\" stop-color=\"rgba(255,255,255,0.55)\"/>\n" +
-                "                        <stop offset=\"50%\" stop-color=\"rgba(244,114,182,0.35)\"/>\n" +
-                "                        <stop offset=\"100%\" stop-color=\"rgba(34,211,238,0.5)\"/>\n" +
-                "                    </linearGradient>\n" +
-                "                </defs>\n" +
-                "                <rect x=\"2.5\" y=\"2.5\" width=\"59\" height=\"59\" rx=\"18\" fill=\"url(#vyBg)\" stroke=\"url(#vyRim)\" stroke-width=\"1.3\"/>\n" +
-                "                <path d=\"M11 31.5 C17 43 24.5 51.5 31.5 52 C39 52.4 46.5 36.5 53.5 19.5 C44.5 31 36.8 41.2 30.8 41 C24.6 40.8 19 34 11 31.5 Z\" fill=\"url(#vyCyan)\"/>\n" +
-                "                <path d=\"M10.5 21 C19.5 18 29 22.8 34.8 31.8 C41.2 24.5 47.2 18.2 54 13.8 C48 24.8 41.8 34.6 33.4 41.8 C25.2 34.2 19 26.8 10.5 21 Z\" fill=\"url(#vyCoral)\"/>\n" +
-                "                <path d=\"M19.2 23.2 C26.5 25.4 30.8 30.8 32.6 36.4 C39.4 29.8 46.2 21.8 54 13.8 C47.6 26.8 40.4 37.6 32 45.2 C27.2 38.4 23.8 30.6 19.2 23.2 Z\" fill=\"url(#vyPearl)\"/>\n" +
-                "                <path d=\"M31.5 11.4 Q32.2 15.8 36.6 16.5 Q32.2 17.2 31.5 21.6 Q30.8 17.2 26.4 16.5 Q30.8 15.8 31.5 11.4 Z\" fill=\"#fde047\"/>\n" +
-                "                <circle cx=\"21.5\" cy=\"14.3\" r=\"1.4\" fill=\"#a5f3fc\"/>\n" +
-                "            </svg>\n" +
-                "            <span class=\"wordmark\">VEYRA</span>\n" +
-                "            <span class=\"tag\">SECURE MAIL</span>\n" +
-                "        </div>\n" +
-                "        <div class=\"status-ring\">" + statusSvg + "</div>\n" +
-                "        <h2>" + safeTitle + "</h2>\n" +
-                emailChipHtml +
-                "        <p>" + safeMessage + "</p>\n" +
-                "        <div class=\"notice\">Bạn có thể đóng cửa sổ trình duyệt này và quay lại ứng dụng <strong>Veyra Mail</strong>.</div>\n" +
-                "    </div>\n" +
-                "</body>\n" +
-                "</html>";
+        return """
+                <!DOCTYPE html>
+                <html lang="vi">
+                <head>
+                    <meta charset="UTF-8">
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <title>%s — Veyra Mail</title>
+                    <style>
+                        * { box-sizing: border-box; }
+                        body {
+                            margin: 0;
+                            min-height: 100vh;
+                            min-height: 100dvh;
+                            display: grid;
+                            place-items: center;
+                            padding: 24px;
+                            background: #f5f6f8;
+                            color: #20242b;
+                            font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+                            font-size: 15px;
+                            line-height: 1.6;
+                        }
+                        main {
+                            width: 100%%;
+                            max-width: 464px;
+                            background: #fff;
+                            border: 1px solid #dfe3e8;
+                            border-radius: 12px;
+                            overflow-wrap: anywhere;
+                        }
+                        .brand {
+                            display: flex;
+                            align-items: center;
+                            gap: 10px;
+                            padding: 20px 28px;
+                            border-bottom: 1px solid #e9ebef;
+                            font-size: 17px;
+                            font-weight: 650;
+                            letter-spacing: -0.25px;
+                        }
+                        .brand svg, .status-icon svg { flex-shrink: 0; }
+                        .content { padding: 28px; }
+                        .status-icon {
+                            display: inline-flex;
+                            align-items: center;
+                            justify-content: center;
+                            width: 36px;
+                            height: 36px;
+                            margin-bottom: 14px;
+                            border-radius: 50%%;
+                        }
+                        .success { background: #e8f5ed; color: #167047; }
+                        .failure { background: #fbecee; color: #b42332; }
+                        h1 {
+                            margin: 0 0 8px;
+                            font-size: 23px;
+                            font-weight: 650;
+                            line-height: 1.3;
+                            letter-spacing: -0.4px;
+                        }
+                        p { margin: 0; }
+                        .message { color: #515b68; white-space: pre-line; }
+                        .account {
+                            margin-top: 20px;
+                            padding: 14px 16px;
+                            border: 1px solid #e3e6eb;
+                            border-radius: 8px;
+                            background: #f8f9fa;
+                        }
+                        .account-label, .account-help { font-size: 13px; color: #596372; }
+                        .account-value { margin: 2px 0 4px; font-weight: 600; }
+                        footer {
+                            border-top: 1px solid #e9ebef;
+                            padding: 18px 28px;
+                            font-size: 13px;
+                            color: #596372;
+                        }
+                        footer strong { color: #20242b; font-weight: 600; }
+                        @media (max-width: 480px) {
+                            body { padding: 16px; }
+                            .brand, .content, footer { padding-left: 22px; padding-right: 22px; }
+                            h1 { font-size: 21px; }
+                        }
+                    </style>
+                </head>
+                <body>
+                    <main aria-labelledby="result-title">
+                        <header class="brand">
+                            <svg width="32" height="32" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                                <rect x="2.5" y="2.5" width="59" height="59" rx="15" fill="#172b4d"/>
+                                <path d="M11 31.5 C17 43 24.5 51.5 31.5 52 C39 52.4 46.5 36.5 53.5 19.5 C44.5 31 36.8 41.2 30.8 41 C24.6 40.8 19 34 11 31.5 Z" fill="#50a9e3"/>
+                                <path d="M10.5 21 C19.5 18 29 22.8 34.8 31.8 C41.2 24.5 47.2 18.2 54 13.8 C48 24.8 41.8 34.6 33.4 41.8 C25.2 34.2 19 26.8 10.5 21 Z" fill="#ed917f"/>
+                                <path d="M19.2 23.2 C26.5 25.4 30.8 30.8 32.6 36.4 C39.4 29.8 46.2 21.8 54 13.8 C47.6 26.8 40.4 37.6 32 45.2 C27.2 38.4 23.8 30.6 19.2 23.2 Z" fill="#fff"/>
+                                <path d="M31.5 11.4 Q32.2 15.8 36.6 16.5 Q32.2 17.2 31.5 21.6 Q30.8 17.2 26.4 16.5 Q30.8 15.8 31.5 11.4 Z" fill="#f5d36b"/>
+                            </svg>
+                            <span>Veyra Mail</span>
+                        </header>
+                        <section class="content">
+                            <div class="status-icon %s" aria-hidden="true">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">%s</svg>
+                            </div>
+                            <h1 id="result-title">%s</h1>
+                            <p class="message">%s</p>
+                            %s
+                        </section>
+                        <footer>Bạn có thể đóng cửa sổ trình duyệt này và quay lại ứng dụng <strong>Veyra Mail</strong>.</footer>
+                    </main>
+                </body>
+                </html>
+                """.formatted(safeTitle, statusClass, statusIcon, safeTitle, safeMessage, accountHtml);
     }
 
     /**
