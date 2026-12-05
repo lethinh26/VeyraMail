@@ -84,7 +84,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     // Legacy numeric subjects still resolve solely by stable ID.
                     boolean subjectMatches = claims.get("identityVersion") == null
                             || user.getUsername().equals(claims.getSubject());
-                    if (user.isEnabled() && subjectMatches) {
+                    boolean tokenVersionMatches = false;
+                    try {
+                        tokenVersionMatches = jwtProvider.getTokenVersion(claims) == user.getTokenVersion();
+                    } catch (IllegalArgumentException ignored) {
+                        // Malformed tv claim -> reject token
+                    }
+                    if (user.isEnabled() && subjectMatches && tokenVersionMatches) {
                         if (user.getRole() != Role.ADMIN && isProtectedPath(request)
                                 && settings.isMaintenanceMode()) {
                             response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());

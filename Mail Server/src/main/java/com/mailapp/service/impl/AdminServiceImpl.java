@@ -277,6 +277,7 @@ public class AdminServiceImpl implements AdminService {
 
         target.setPasswordHash(passwordEncoder.encode(tempPassword));
         target.setMustChangePassword(true);
+        target.incrementTokenVersion();
         userRepository.save(target);
 
         // TUYỆT ĐỐI không ghi mật khẩu vào audit log
